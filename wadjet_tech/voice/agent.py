@@ -31,21 +31,11 @@ CHOICES = {
     "slot": ["take_slot", "reception"],
     "changes": ["no_changes", "reconsider"],
 }
-WITHDRAWALS = {
-    "stop",
-    "please stop",
-    "stop please",
-    "stop the call",
-    "cancel",
-    "end call",
-    "please end the call",
-    "goodbye",
-    "stop now",
-    "end the call",
-    "i withdraw consent",
-    "i withdraw my consent",
-    "i revoke my consent",
-}
+WITHDRAWAL = re.compile(
+    r"(?:please )?(?:stop|end|quit|exit|cancel|goodbye|bye|withdraw|"
+    r"i (?:withdraw|revoke) (?:my )?consent|i (?:do not|dont) consent)"
+    r"(?: please| now| (?:the )?(?:chat|call|demo|check in))?"
+)
 COMMON = ["concern", "stop", "unclear"]
 NVIDIA_NIM_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
@@ -53,6 +43,11 @@ PROMPT_TIMEOUT_SECONDS = 20
 CONSENT_REPROMPT = "May I send your replies to NVIDIA for this demo? Say yes or no."
 
 logger = logging.getLogger(__name__)
+
+
+def is_withdrawal(speech: str) -> bool:
+    words = re.sub(r"[^a-z0-9 ]", " ", speech.lower().replace("’", "").replace("'", ""))
+    return WITHDRAWAL.fullmatch(" ".join(words.split())) is not None
 
 
 def demo_appointment(call_sid: str) -> Appointment:
@@ -77,6 +72,8 @@ def demo_appointment(call_sid: str) -> Appointment:
 
 
 async def classify(client: httpx.AsyncClient, stage: str, question: str, speech: str) -> str:
+    if is_withdrawal(speech):
+        return "stop"
     choices = CHOICES[stage] + COMMON
     # Only complete, unambiguous requests qualify for a local correction.
     # Mixed answers still go through concern prioritization.
@@ -177,7 +174,7 @@ class RelayCall:
                     prompt_stage = stage
                     unclear = not speech
                     answer = " ".join(speech.lower().strip(" .,!?").replace(",", " ").split())
-                    if answer in WITHDRAWALS:
+                    if is_withdrawal(speech):
                         result.calle_status = "DECLINED"
                         break
                     if speech and stage == "consent":

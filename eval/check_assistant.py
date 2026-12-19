@@ -104,6 +104,12 @@ def check():
             click("Send message")
             send("stop")
             outcome("cleared")
+            for phrase in ("I revoke my consent.", "Please end the call", "I don't consent"):
+                click("New check-in")
+                send("yes")
+                send(phrase)
+                outcome("cleared")
+                assert phrase not in page.locator("#log").inner_text()
             assert not errors, errors
             assert not posts, posts
             print(f"PASS {width}x{height} guided, consent, appointments, notes, mocked speech")

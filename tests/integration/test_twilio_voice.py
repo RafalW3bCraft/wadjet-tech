@@ -399,7 +399,8 @@ def test_decline_without_provider_client(client, monkeypatch):
     )
 
 
-def test_withdraw_during_outage(client, monkeypatch):
+@pytest.mark.parametrize("phrase", ["Please, stop!", "I don't consent.", "I revoke consent"])
+def test_withdraw_during_outage(client, monkeypatch, phrase):
     from wadjet_tech.voice import agent
 
     inputs = []
@@ -414,7 +415,7 @@ def test_withdraw_during_outage(client, monkeypatch):
         ws.send_json({"type": "setup", "callSid": sid})
         ws.send_json({"type": "prompt", "voicePrompt": "yes", "last": True})
         assert ws.receive_json()["type"] == "text"
-        ws.send_json({"type": "prompt", "voicePrompt": "Please, stop!", "last": True})
+        ws.send_json({"type": "prompt", "voicePrompt": phrase, "last": True})
         assert ws.receive_json() == {"type": "end"}
     outcome = client.get("/appointments/" + sid).json()
     assert inputs == []

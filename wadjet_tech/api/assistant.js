@@ -174,7 +174,7 @@
       .replace(/\s+/g, " ");
   function local(answer) {
     if (
-      /^(stop|end|quit|exit|cancel|goodbye|bye|withdraw|i withdraw( my)? consent)( please| now| (the )?(chat|call|demo|check in))?$|^please stop$/.test(
+      /^(please )?(stop|end|quit|exit|cancel|goodbye|bye|withdraw|i (withdraw|revoke)( my)? consent|i (do not|dont) consent)( please| now| (the )?(chat|call|demo|check in))?$/.test(
         answer,
       )
     )

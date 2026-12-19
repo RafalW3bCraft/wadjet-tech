@@ -101,3 +101,15 @@ def test_failure_does_not_expose_provider_details(browser, monkeypatch):
     response = browser.post("/demo/intent", json=TURN)
     assert response.status_code == 503
     assert "offline-nim" not in response.text
+
+
+@pytest.mark.parametrize(
+    "answer", ["I revoke my consent.", "Please, end the call", "I don’t consent"]
+)
+def test_withdrawal_stays_local(browser, monkeypatch, answer):
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Withdrawal must never be sent to the model")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", unexpected)
+    response = browser.post("/demo/intent", json=TURN | {"answer": answer})
+    assert response.json() == {"intent": "stop"}
