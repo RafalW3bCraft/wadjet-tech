@@ -77,7 +77,9 @@
         },
         body: JSON.stringify(data),
         signal: AbortSignal.timeout(
-          ["call", "audio", "image"].includes(action) ? 52000 : 24000,
+          ["login", "register", "me"].includes(action)
+            ? 75000
+            : ["call", "audio", "image"].includes(action) ? 52000 : 24000,
         ),
       });
     } catch {
@@ -330,32 +332,7 @@
       stopCapture();
       const blob = new Blob(chunks, { type: "audio/webm" });
       if (!panel.open || user?.id !== uid) return;
-      const audio = node("audio");
-      audio.controls = true;
-      audio.src = URL.createObjectURL(blob);
-      panel.addEventListener("close", () => URL.revokeObjectURL(audio.src), {
-        once: true,
-      });
-      open(
-        "Review voice command",
-        audio,
-        info("AssemblyAI will process this audio. Leave out private details."),
-        btn(
-          "Send clip to AssemblyAI",
-          async () => {
-            const out = await api("audio", {
-              consent: true,
-              content: await encode(blob),
-            });
-            if (!panel.open || user?.id !== uid) return;
-            close();
-            msg.value = out.text;
-            msg.oninput();
-            msg.focus();
-          },
-          "primary",
-        ),
-      );
+      reviewAudio(blob, uid);
     };
     try {
       recorder.start();
@@ -366,6 +343,36 @@
     setTimeout(() => {
       if (recorder.state === "recording") recorder.stop();
     }, 12000);
+  }
+  function reviewAudio(blob, uid) {
+    if (!blob || !blob.size || blob.size > 400000)
+      return error("Choose a WebM recording up to 400 KB.");
+    const audio = node("audio");
+    audio.controls = true;
+    audio.src = URL.createObjectURL(blob);
+    panel.addEventListener("close", () => URL.revokeObjectURL(audio.src), {
+      once: true,
+    });
+    open(
+      "Review voice command",
+      audio,
+      info("AssemblyAI will process this audio. Leave out private details."),
+      btn(
+        "Send clip to AssemblyAI",
+        async () => {
+          const out = await api("audio", {
+            consent: true,
+            content: await encode(blob),
+          });
+          if (!panel.open || !audio.isConnected || user?.id !== uid) return;
+          close();
+          msg.value = out.text;
+          msg.oninput();
+          msg.focus();
+        },
+        "primary",
+      ),
+    );
   }
   async function dashboard() {
     await load();
@@ -474,7 +481,13 @@
         "Use a non-sensitive reminder. Every proposed time requires your review.",
       ),
     ];
-    if (user.media.audio) tools.push(btn("Record a voice command", capture));
+    if (user.media.audio) {
+      const clip = field("Choose a short WebM voice clip", "file", "", {
+        accept: "audio/webm,.webm",
+      });
+      clip.i.onchange = () => guard(() => reviewAudio(clip.i.files[0], user.id));
+      tools.push(btn("Record a voice command", capture), clip.l);
+    }
     else
       tools.push(
         info(
@@ -1159,6 +1172,8 @@
   const providerName = (p) => (p === "twilio" ? "Twilio" : "CALL-E");
   let chatConsent = false,
     turns = [],
+    latestDraft = "",
+    suggestionButton = null,
     pendingCall = null;
   function clearPlan() {
     pendingCall?.remove();
@@ -1316,7 +1331,9 @@
         showPlan(...items, info(e.message), edit, btn("Cancel", cancelPlan));
         return;
       }
-      order = order.filter((p) => p === "twilio");
+      order = [...order];
+      if (mode === "auto" && Object.keys(rates).length)
+        order.sort((a, b) => rates[a] - rates[b]);
       mode = "scripted";
     }
     const routes = order.filter(
@@ -1338,7 +1355,7 @@
         ...items,
         info(
           destination
-            ? "No eligible Twilio route. Check credits and message length."
+            ? "No eligible route. Check Twilio credits and message length or connect CALL-E."
             : "No eligible route. Check your credits or connect CALL-E.",
         ),
         btn("Call settings", settings),
@@ -1398,7 +1415,13 @@
       info("The selected service receives the destination number and message."),
       consent.l,
     );
-    if (routes.length === 2) items.push(fallback.l);
+    const personal = field(
+      "For CALL-E, the recipient agrees to an AI conversation and possible audio retention. I accept personal billing without a time cap.",
+      "checkbox",
+      false,
+    );
+    if (destination && routes.includes("calle")) items.push(personal.l);
+    if (!destination && routes.length === 2) items.push(fallback.l);
     const controls = node("div", "", "plan-buttons");
     const warning = node("p", "", "plan-alert");
     warning.setAttribute("role", "alert");
@@ -1420,7 +1443,13 @@
               return;
             }
             if (pendingCall !== plan || user?.id !== review.id) return;
-            const backup = fallback.i.checked
+            const directCalle = !!destination && provider === "calle";
+            if (directCalle && !personal.i.checked) {
+              warning.textContent = "Confirm CALL-E permission and billing first.";
+              personal.i.focus();
+              return;
+            }
+            const backup = !destination && fallback.i.checked
               ? routes.find((p) => p !== provider)
               : null;
             plan.inert = true;
@@ -1435,6 +1464,7 @@
                 message: draft || null,
                 destination,
                 recipient_consent: !!destination,
+                calle_consent: directCalle && personal.i.checked,
                 backup,
                 backup_consent: !!backup,
               });
@@ -1517,7 +1547,13 @@
   $("deskInfo").onclick = () => guard(settings);
   $("deskCredits").onclick = () => guard(dashboard);
   $("deskActivity").onclick = () => guard(activity);
+  function forgetSuggestion() {
+    suggestionButton?.remove();
+    suggestionButton = null;
+    latestDraft = "";
+  }
   function home() {
+    forgetSuggestion();
     chatConsent = false;
     turns = [];
     clearPlan();
@@ -1552,7 +1588,7 @@
     open(
       "How it works",
       info(
-        "Try “Call to +1 415 555 0123 and say bring the folder” or select Voice message. Check the country code, confirm permission and use one platform call. Twilio trial restrictions apply.",
+        "Try “Call to +1 415 555 0123 and say bring the folder” or select Voice message. Check the country code, confirm permission and choose Twilio or your connected CALL-E key. Twilio trial restrictions apply.",
       ),
       info(
         "For “Call me” and personal reminders, save and verify your own phone in Settings. Type “call me and say bring my keys” to review an immediate call. A reminder is optional. Saving a time never dials automatically.",
@@ -1573,6 +1609,7 @@
   $("restart").onclick = home;
   function aiMode() {
     if (chatConsent) {
+      forgetSuggestion();
       chatConsent = false;
       turns = [];
       sync();
@@ -1629,21 +1666,32 @@
       );
     }
     const epoch = sessionEpoch;
-    const { reply: answer } = await api("chat", {
+    const revise = !!latestDraft &&
+      /^(?:(?:please|can you|could you) )?(?:make|change|replace|add|remove|use|translate|try|keep|turn|say|edit|shorter|longer|more|less|again)\b/i.test(text);
+    const { reply: answer, suggestion } = await api("chat", {
+      revise,
       text,
       consent: true,
       history: turns,
     });
     if (epoch !== sessionEpoch || !chatConsent) return;
     turns = [...turns, text, answer.slice(0, 480)].slice(-4);
-    display("Mira AI · " + answer);
-    if (
-      /\b(draft|write|compose|rewrite|shorten)\b/i.test(text) &&
-      answer.length <= 240
-    ) {
-      const draft = answer.replace(/\s+/g, " ").trim();
-      const use = btn("Review as voice message", () => call(draft, true));
-      log.lastElementChild.querySelector(".bubble").append(node("br"), use);
+    forgetSuggestion();
+    reply("Mira AI · " + answer);
+    if (suggestion === "draft") latestDraft = answer;
+    const options = new Map([
+      ["draft", ["Review as voice message", () => call(answer, true)]],
+      ["call", ["Prepare voice message", () => call("", true)]],
+      ["activity", ["Check my calls", activity]],
+      ["balance", ["Check my balance", () => process("balance")]],
+      ["settings", ["Open settings", settings]],
+      ["reminder", ["Review reminder", visit]],
+      ["voice", ["Voice and image input", dashboard]],
+    ]);
+    const choice = options.get(suggestion);
+    if (choice) {
+      suggestionButton = btn(...choice);
+      log.lastElementChild.querySelector(".bubble").append(node("br"), suggestionButton);
       log.scrollTop = log.scrollHeight;
     }
   }
@@ -1672,12 +1720,24 @@
       return reply(
         "Hi! What can I help with? I can send a voice message to a number you enter with permission, save a reminder or show recent calls.",
       );
+    if (latestDraft && /^(?:please )?(?:send|call|review|use|read) (?:it|that|the draft)(?: to me)?[.!]?$/i.test(a))
+      return call(latestDraft, true);
+    if (user && /^(?:(?:did|has) (?:my |the )?(?:last )?call (?:go through|connect|work)|what happened (?:with|to) my (?:last )?call|last call status)[?.!]*$/i.test(a)) {
+      return load().then(() => {
+        const last = user.calls[0];
+        if (!last) return reply("No calls appear in your activity yet.");
+        reply("Your last " + providerName(last.provider) + " call is marked " +
+          last.status + ". " + (last.status === "acknowledged"
+            ? "The listener confirmed receipt."
+            : "Receipt is unconfirmed. Open Activity to check the latest status."));
+      });
+    }
     const recipient = text.match(
-      /^(?:please\s+)?(?:call|ring|dial|phone)\s+(?:to\s+)?(\+?\d[\d ().-]{5,26}\d)(?:\s+now)?(?:,?\s*(?:and\s+)?(?:say|tell them|read|with (?:the )?message|about|:)[ :,“"]+(.+))?[.!?]?$/i,
+      /^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:call|ring|dial|phone)\s+(?:to\s+)?(\+?\d[\d ().-]{5,26}\d)(?:\s+now)?(?:,?\s*(?:and\s+)?(?:say|tell them|read|with (?:the )?message|about|:)[ :,“"]+(.+))?[.!?]?$/i,
     );
     if (recipient) {
       const digits = recipient[1].replace(/[ ().-]/g, "");
-      const draft = (recipient[2] || "").replace(/[”"]$/, "").trim();
+      const draft = (recipient[2] || latestDraft || "").replace(/[”"]$/, "").trim();
       const review = () => reviewNumber(digits, draft);
       if (/^\+?[1-9]\d{7,14}$/.test(digits))
         return user ? review() : auth(false, review);
@@ -1785,6 +1845,7 @@
     document.body.classList.remove("talking");
   }
   function voice(once) {
+    if (active && !speak) return;
     if (rec || speak) {
       stop();
       return;
@@ -1824,8 +1885,9 @@
               msg.focus();
             } else {
               speak = true;
-              guard(() => process(text));
-              speak = false;
+              guard(() => process(text)).finally(() => {
+                speak = false;
+              });
             }
           };
           r.onerror = () => {

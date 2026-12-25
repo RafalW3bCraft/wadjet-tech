@@ -37,7 +37,11 @@ def speech(raw):
         url = upload.raise_for_status().json()["upload_url"]
         job = client.post(
             BASE + "/transcript",
-            json={"audio_url": url, "speech_models": ["universal-3-pro", "universal-2"]},
+            json={
+                "audio_url": url,
+                "speech_models": ["universal-3-pro", "universal-2"],
+                "language_detection": True,
+            },
         )
         ident = job.raise_for_status().json()["id"]
         if not re.fullmatch("[a-zA-Z0-9_-]{1,100}", ident):
@@ -46,8 +50,13 @@ def speech(raw):
         try:
             for _ in range(15):
                 item = client.get(path).raise_for_status().json()
-                if item["status"] == "completed" and item.get("text"):
-                    return {"text": item["text"][:240]}
+                if item["status"] == "completed":
+                    text = " ".join((item.get("text") or "").split())
+                    if not text:
+                        raise HTTPException(422, "No speech detected. Try a clearer recording.")
+                    if len(text) > 240:
+                        raise HTTPException(422, "Record a shorter command. Nothing was sent to chat.")
+                    return {"text": text}
                 if item["status"] == "error":
                     break
                 time.sleep(1)

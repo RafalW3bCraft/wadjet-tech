@@ -225,12 +225,26 @@ def interpret(request, data, *, chat=False):
             "or a booking. Never request secrets, personal or medical details. Do not give "
             "medical advice. Use plain text, no links."
         )
-        if re.search(r"\b(draft|write|compose|rewrite|shorten)\b", text, re.I):
+        drafting = bool(re.search(r"\b(draft|write|compose|rewrite|shorten)\b", text, re.I))
+        if data.get("revise") is True and history:
+            drafting = True
+            instructions += " Apply the requested edit to the previous assistant draft."
+        if drafting:
             instructions += (
                 " The user wants a draft. Respond with ONLY the exact sentence to be read aloud,"
                 " at most 65 characters. Use the topic provided. No quotes or commentary."
                 " Never ask for more details. For example, for a message about keys,"
                 " reply: Hi, please remember to bring the keys."
+            )
+        else:
+            instructions += (
+                " Keep track of the last two exchanges. Ask one focused follow-up when details "
+                "are missing. For a ready-to-read phone message, prefix the message with "
+                "DRAFT: and keep it under 65 characters. To offer a relevant next step, "
+                "start your answer with one of ACTIVITY:, SETTINGS:, BALANCE:, REMINDER:, "
+                "VOICE: or CALL: followed by a short explanation. Use ACTIVITY for call "
+                "outcomes, VOICE for transcription, CALL to prepare a message. These only "
+                "offer buttons. Do not invent account facts, numbers, or completed actions."
             )
         messages = [{"role": "system", "content": instructions}]
         for i, turn in enumerate(history):
@@ -255,7 +269,21 @@ def interpret(request, data, *, chat=False):
         if not answer:
             raise ValueError()
         if chat:
-            return response({"reply": answer[:800]})
+            answer = answer.rsplit("</think>", 1)[-1].strip()
+            if not answer or answer.startswith("<think>"):
+                raise ValueError
+            match = re.match(
+                r"^(DRAFT|ACTIVITY|SETTINGS|BALANCE|REMINDER|VOICE|CALL):\s*(.+)$",
+                answer, re.S,
+            )
+            suggestion = "draft" if drafting else None
+            if match:
+                suggestion, answer = match[1].lower(), match[2].strip()
+            if suggestion == "draft":
+                answer = " ".join(answer.split()).strip('“”"')
+                if not answer or len(answer) > 240:
+                    suggestion = None
+            return response({"reply": answer[:800], **({"suggestion": suggestion} if suggestion else {})})
         label = answer.lower().strip(' ."*`\n')
     except (httpx.HTTPError, ValueError, KeyError, AttributeError, IndexError, TypeError):
         fail(503, "AI matching unavailable. Use the buttons.")
@@ -851,11 +879,11 @@ def call(request, action, data):
                 check_destination(u, destination)
                 if (
                     not message
-                    or provider != "twilio"
+                    or (provider == "calle" and data.get("calle_consent") is not True)
                     or backup is not None
                     or data.get("recipient_consent") is not True
                 ):
-                    fail(400, "Review the recipient and message for a scripted Twilio call.")
+                    fail(400, "Review the recipient, message and provider permissions.")
                 tag = reserve_destination(db, destination)
                 u["phone"] = destination
             if not trial and not message and (not u["visit"] or u["visit"] <= datetime.now(UTC)):
@@ -948,6 +976,8 @@ def call(request, action, data):
                 )
         r.raise_for_status()
         payload = r.json()
+        if not creating and record["provider"] == "calle" and payload.get("id") != record["remote"]:
+            fail(502, "Provider returned a different call. No changes saved.")
         if not creating and record["provider"] == "twilio":
             if payload.get("sid") != record["remote"]:
                 fail(502, "Provider returned a different call. No changes saved.")

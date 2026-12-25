@@ -1,5 +1,6 @@
 """Isolated browser-test listener. Requires a disposable loopback WADJET_TEST_DSN."""
 
+import json
 import os
 import re
 import secrets
@@ -22,7 +23,7 @@ def main():
         WADJET_DATABASE_URL=dsn,
         WADJET_ACCOUNTS="1",
         WADJET_PUBLIC_PAGE="1",
-        WADJET_WEB_AI="0",
+        WADJET_WEB_AI="1",
         WADJET_OUTBOUND="1",
         WADJET_VAULT_KEY=Fernet.generate_key().decode(),
         WADJET_ADMIN_USERNAME="",
@@ -32,8 +33,8 @@ def main():
         TWILIO_PHONE_NUMBER="+14155550101",
         TWILIO_ACCOUNT_SID="AC" + "0" * 32,
         TWILIO_AUTH_TOKEN=secrets.token_hex(32),
-        NVIDIA_API_KEY="false",
-        ASSEMBLYAI_API_KEY="false",
+        NVIDIA_API_KEY="local-only",
+        ASSEMBLYAI_API_KEY="local-only",
         RESEND_API_KEY="false",
     )
 
@@ -66,6 +67,17 @@ def main():
                     "sid": request.url.path.split("/")[-1].split(".")[0],
                     "status": "completed",
                 }
+        elif host == "integrate.api.nvidia.com":
+            messages = json.loads(request.content)["messages"]
+            answer = "Please bring the blue folder."
+            if messages[-1]["content"].startswith("Make it"):
+                assert messages[-2]["content"] == answer
+                assert "previous assistant draft" in messages[0]["content"]
+                answer = "Please bring the green folder."
+            result = {"choices": [{"message": {"content": answer}}]}
+        elif host == "api.assemblyai.com":
+            result = {"upload_url": "https://example.invalid/clip", "id": "local",
+                      "status": "completed", "text": "How many calls do I have left?"}
         elif host == "api.heycall-e.com":
             result = {
                 "id": "local",

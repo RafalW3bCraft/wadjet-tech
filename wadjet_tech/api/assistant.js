@@ -206,6 +206,7 @@
     if (stage === "attendance") {
       if (
         no.test(answer) ||
+        /\b(?:find|offer|have|get|need|want|pick|choose|request) (?:me )?a new (?:slot|time|day|date)\b/.test(answer) ||
         /\b(reschedule|cant|cannot|unable|wont|no|move|change|wednesday|different|doesnt|not|another|later|earlier)\b/.test(
           answer,
         )

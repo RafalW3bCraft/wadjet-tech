@@ -113,6 +113,45 @@ with sync_playwright() as p:
     expect(fresh.page.locator(".readback")).to_have_text("check the balance")
     fresh.click("Cancel")
     print("PASS typed and spoken direct drafts, grouping, exact text, negation, no early calls")
+    fresh.field("Message Mira", "Draft a message about the blue folder")
+    fresh.click("Send message")
+    fresh.click("Enable AI and ask")
+    fresh.verify("Please bring the blue folder.")
+    fresh.page.evaluate("""() => {
+        window.spoken = [];
+        window.SpeechSynthesisUtterance = class {constructor(text) { this.text = text; }};
+        Object.defineProperty(window, "speechSynthesis", {value: {
+            speak(u) { window.spoken.push(u.text); }, cancel() {}
+        }});
+    }""")
+    fresh.click("Speak to Mira")
+    fresh.click("Use microphone")
+    fresh.page.evaluate(
+        "() => window.testVoice.onresult({results: [[{transcript: 'Make it green'}]]})"
+    )
+    fresh.idle()
+    assert "green folder" in fresh.page.evaluate("window.spoken.at(-1)")
+    expect(fresh.page.get_by_text("Review as voice message", exact=True)).to_have_count(1)
+    fresh.click("Review as voice message")
+    expect(fresh.page.locator("#callText")).to_have_value("Please bring the green folder.")
+    fresh.click("Cancel")
+    fresh.click("Clear chat")
+    expect(fresh.page.get_by_text("Review as voice message", exact=True)).to_have_count(0)
+    fresh.click("Dashboard")
+    fresh.expand("Voice and image input")
+    audio_requests = []
+    fresh.page.on("request", lambda r: audio_requests.append(r) if r.url.endswith("/audio") else None)
+    fresh.page.get_by_label("Choose a short WebM voice clip").set_input_files(
+        {"name": "test.webm", "mimeType": "audio/webm", "buffer": b"\x1a\x45\xdf\xa3fixture"}
+    )
+    fresh.verify("Review voice command")
+    assert not audio_requests
+    fresh.click("Send clip to AssemblyAI")
+    expect(fresh.page.locator("#message")).to_have_value("How many calls do I have left?")
+    assert len(audio_requests) == 1 and not submitted
+    fresh.click("Send message")
+    fresh.verify("3 platform calls left")
+    print("PASS draft revision, spoken response, consented audio preview and editable transcript")
     fresh.click("Voice message")
     fresh.field("Recipient number", "+1 415 555 0123")
     fresh.field("What should I say?", "Hi, bring the folder")
@@ -169,6 +208,25 @@ with sync_playwright() as p:
     assert payload["destination"] == "+91" + local and payload["message"] == script
     assert payload["provider"] == "twilio" and payload["backup"] is None
     print("PASS signed-out draft, country choice, single Twilio rejection and credit restoration")
+    personal = Workspace(browser)
+    personal.authenticate("personal", True)
+    personal.click("Settings")
+    personal.expand("Hey Call-E")
+    personal.field("Personal Hey Call-E API key", secrets.token_hex(20))
+    personal.click("Save encrypted key")
+    personal.click("Close")
+    personal.field("Message Mira", "Could you call +14155550133 and say test message")
+    personal.click("Send message")
+    personal.verify("Recipient +14155550133")
+    personal.check("I have the recipient’s permission to send this automated message now.")
+    personal.page.get_by_label(re.compile("^For CALL-E,")).check()
+    personal.click("Call using my CALL-E key")
+    personal.verify("CALL-E · acknowledged")
+    personal.field("Message Mira", "Did my last call go through?")
+    personal.click("Send message")
+    personal.verify("The listener confirmed receipt.")
+    personal.click("Sign out")
+    print("PASS direct CALL-E, personal billing consent and status follow-up")
     member = Workspace(browser)
     member.authenticate("member", True)
     assert not member.page.locator("#admin").is_visible()
@@ -271,7 +329,11 @@ with sync_playwright() as p:
     member.click("Close")
     member.field("Message Mira", "Call +14155550199 and say Bring the folder")
     member.click("Send message")
-    member.verify("Direct message · Twilio")
+    member.verify("Direct message · CALL-E")
+    member.check("I have the recipient’s permission to send this automated message now.")
+    member.click("Call using my CALL-E key")
+    member.verify("Confirm CALL-E permission and billing first.")
+    assert "Allow the other provider" not in member.page.locator(".plan").inner_text()
     member.click("Cancel")
     member.field("Message Mira", "Call me and say Bring the folder")
     member.click("Send message")

@@ -921,3 +921,81 @@ def test_twilio_trial_rejection_reason_and_refund(users, monkeypatch, direct):
     assert outcome["status"] == "rejected" and "verification" in outcome["reason"]
     assert PHONE not in str(outcome) and send(member, "me")["credits"] == 3
     assert send(member, "me")["calls"][0]["trial_rejection"]
+
+
+def test_direct_calle_requires_billing_and_recipient_permission(users, monkeypatch):
+    owner, member = users
+    send(member, "key", key=secrets.token_urlsafe(30))
+    body = order(member, "calle") | dict(
+        destination=PHONE, message="Bring the folder", recipient_consent=True, calle_consent=True
+    )
+    for change in ({"calle_consent": False}, {"recipient_consent": False}, {"backup": "twilio"}):
+        send(member, "call", 400, **(body | change))
+    send(owner, "phone", phone=PHONE)
+    adjust(owner, owner)
+    send(owner, "block-direct", revision=send(owner, "me")["revision"], block=True)
+    send(member, "call", 403, **body)
+    send(owner, "block-direct", revision=send(owner, "me")["revision"], block=False)
+    attempts = []
+
+    def place(url, headers, json, **kwargs):
+        assert url == accounts.CALLE and json["phone"] == PHONE
+        assert "Bring the folder" in json["task"]
+        attempts.append(headers["Idempotency-Key"])
+        return result(url, id="fixture", status="queued")
+
+    monkeypatch.setattr(httpx, "post", place)
+    for _ in range(2):
+        assert send(member, "call", **body)["status"] == "queued"
+    assert attempts == [body["id"]]
+    state = send(member, "me")
+    assert state["credits"] == 3 and state["phone"] is None
+    assert state["calls"][0]["destination_last4"] == PHONE[-4:]
+    monkeypatch.setattr(httpx, "get", lambda url, **kw: result(url, id="other", status="completed"))
+    send(member, "refresh", 502, id=body["id"])
+    assert send(member, "me")["calls"][0]["status"] == "queued"
+
+
+def test_mira_revisions_and_suggestions_never_execute(users, monkeypatch):
+    _, c = users
+    monkeypatch.setenv("WADJET_WEB_AI", "1")
+    monkeypatch.setenv("NVIDIA_API_KEY", "local-model")
+    monkeypatch.setattr(accounts, "AI_TURNS", accounts.deque())
+    replies = iter(["Bring blue.", "“Bring green.”", "ACTIVITY: Check the result.", "DIAL: now"])
+
+    def model(url, json, **kw):
+        assert url == accounts.NVIDIA_NIM_URL
+        if json["messages"][-1]["content"] == "Make it green":
+            assert "previous assistant draft" in json["messages"][0]["content"]
+        return result(url, 200, choices=[{"message": {"content": next(replies)}}])
+
+    monkeypatch.setattr(httpx, "post", model)
+    first = send(c, "chat", consent=True, text="Draft a reminder")
+    assert first == {"reply": "Bring blue.", "suggestion": "draft"}
+    edit = send(c, "chat", consent=True, text="Make it green", revise=True,
+                history=["Draft a reminder", first["reply"]])
+    assert edit == {"reply": "Bring green.", "suggestion": "draft"}
+    assert send(c, "chat", consent=True, text="Any news?")["suggestion"] == "activity"
+    assert "suggestion" not in send(c, "chat", consent=True, text="What else?")
+    assert send(c, "me")["calls"] == []
+
+
+@pytest.mark.parametrize("transcript", ["", "   ", "a" * 241])
+def test_speech_never_truncates_or_submits_empty_commands(monkeypatch, transcript):
+    from wadjet_tech.api import media
+
+    monkeypatch.setenv("ASSEMBLYAI_API_KEY", "test-local")
+    methods = []
+
+    def provider(self, request, **kw):
+        methods.append(request.method)
+        if request.url.path.endswith("/transcript"):
+            assert b'"language_detection":true' in request.content
+        return result(str(request.url), 200, upload_url="https://example.invalid/clip",
+                      id="clip", status="completed", text=transcript)
+
+    monkeypatch.setattr(httpx.Client, "send", provider)
+    with pytest.raises(media.HTTPException) as exc:
+        media.speech(b"fixture")
+    assert exc.value.status_code == 422
+    assert methods == ["POST", "POST", "GET", "DELETE"]
