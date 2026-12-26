@@ -89,7 +89,10 @@ This operator test has its own 90-second allowance and never changes the
 member's plan or call credits. The server checks the active trial, recipient,
 opt-outs, quotas and webhook again at dispatch. Provider restrictions still
 apply. A rejected or uncertain request consumes the attempt. Clear the
-setting after testing. No call starts on deployment.
+setting after testing. No call starts on deployment. After a confirmed
+`no-answer` only, renewed recipient consent and an explicit operator grant
+(`WADJET_REHEARSAL_NO_ANSWER_RETRY=1`) permit a single manual retry.
+Disable both settings afterward. The dashboard never redials automatically.
 
 Configuration alone does not prove a working call. Confirm the AI/ML terms, verify
 a real conversation from a separate phone and check the closing time before

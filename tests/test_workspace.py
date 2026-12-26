@@ -1177,3 +1177,12 @@ def test_rehearsal_owner_one_shot(users, monkeypatch, reject):
     me = send(owner, "me")
     assert me["credits"] == 0 and me["plan"] == "free" and me["seconds"] == 10
     assert len(placed) == 1 and me["calls"][0]["purpose"] == "rehearsal"
+    monkeypatch.setenv("WADJET_REHEARSAL_NO_ANSWER_RETRY", "1")
+    send(owner, action, 409, **data)
+    if not reject:
+        cooldown()
+        with accounts.connection() as db:
+            db.execute("UPDATE mc_calls SET status='no-answer' WHERE purpose='rehearsal'")
+        for _ in range(2):
+            assert send(owner, action, **data)["status"] == "queued"
+        assert len(placed) == 2 and placed[1]["Timeout"] == 35

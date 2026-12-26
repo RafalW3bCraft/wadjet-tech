@@ -812,7 +812,7 @@ def provider_request(u, record, creating):
                 **({"Url": origin + "/twilio/voice", "Method": "POST"}
                    if record["purpose"] == "rehearsal" else {"Twiml": str(xml)}),
                 "TimeLimit": record["seconds"],
-                "Timeout": 20,
+                "Timeout": 35 if record["purpose"] == "rehearsal" else 20,
                 **callbacks,
             },
             auth=auth,
@@ -931,8 +931,12 @@ def call(request, action, data):
         else data.get("id")
     )
     if exercise:
-        # One operator rehearsal per destination, including rejected and uncertain requests.
+        # A second explicit grant is valid only for a confirmed unanswered first call.
         ident = digest("practice:" + os.getenv("WADJET_REHEARSAL_TARGET_HASH", ""))[:32]
+    retry = exercise and os.getenv("WADJET_REHEARSAL_NO_ANSWER_RETRY") == "1"
+    if retry:
+        original = ident
+        ident = digest("practice-retry:" + original)[:32]
     if not isinstance(ident, str) or not re.fullmatch("[a-f0-9]{32}", ident):
         fail(400, "Missing call reference.")
     destination = data.get("destination") if action == "call" else None
@@ -963,6 +967,12 @@ def call(request, action, data):
                 if not u["admin"] or u["disabled"]:
                     fail(403, "Owner access required.")
                 if exercise:
+                    if retry and not db.execute(
+                        "SELECT 1 FROM mc_calls WHERE id=%s AND uid=%s AND purpose='rehearsal' "
+                        "AND provider='twilio' AND status='no-answer' FOR UPDATE",
+                        (original, u["id"]),
+                    ).fetchone():
+                        fail(409, "A confirmed unanswered first rehearsal is required.")
                     throttle()
                     target = rehearsal_number()
                     if data.get("ending") != target[-4:]:
