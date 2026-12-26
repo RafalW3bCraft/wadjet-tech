@@ -1,7 +1,10 @@
-"""Owner-only provider checks. No dialing, account changes or outbound verification."""
+"""Read-only Twilio checks for the owner and public demo line."""
 
+import logging
 import os
 import re
+import threading
+import time
 
 import httpx
 from fastapi import HTTPException
@@ -9,7 +12,7 @@ from fastapi import HTTPException
 from wadjet_tech.voice.config import configured, credential
 
 
-def inspect_voice():
+def inspect_voice(*, include_callers=True):
     try:
         sid = credential("TWILIO_ACCOUNT_SID")
         auth = (sid, credential("TWILIO_AUTH_TOKEN"))
@@ -36,12 +39,14 @@ def inspect_voice():
     if not active or plan not in ("Trial", "Full"):
         raise HTTPException(503, "Could not confirm an active Twilio account. Check the Console.")
     numbers = get("/IncomingPhoneNumbers.json", PhoneNumber=sender)
-    ids = get("/OutgoingCallerIds.json", PageSize=1000)
+    ids = get("/OutgoingCallerIds.json", PageSize=1000) if include_callers else {}
     origin = os.getenv("TWILIO_PUBLIC_ORIGIN", "").rstrip("/")
     hook = "unknown"
+    voice = False
     for line in numbers.get("incoming_phone_numbers") or []:
         if not isinstance(line, dict) or line.get("phone_number") != sender:
             continue
+        voice = (line.get("capabilities") or {}).get("voice") is True
         matches = (
             origin.startswith("https://")
             and line.get("voice_url") == origin + "/twilio/voice"
@@ -59,6 +64,56 @@ def inspect_voice():
         "plan": plan,
         "webhook": hook,
         "lookup": isinstance(ids.get("outgoing_caller_ids"), list),
-        "demo": sender == os.getenv("WADJET_DEMO_NUMBER"),
+        "demo": sender == os.getenv("WADJET_DEMO_NUMBER") or auto_line(sender),
+        "voice": voice,
         "model": configured(os.getenv("NVIDIA_API_KEY")),
     }, verified
+
+
+def auto_line(sender: str) -> bool:
+    """Publish the provisioned line only with explicit operator opt-in and a suffix pin."""
+    return bool(
+        re.fullmatch(r"\+[1-9][0-9]{7,14}", sender)
+        and os.getenv("WADJET_DEMO_NUMBER") == "auto:" + sender[-4:]
+    )
+
+
+_line_lock = threading.Lock()
+_cached_line = (0.0, "", "unavailable")
+
+
+def public_line():
+    """Bound REST traffic across visitors. Never fetch caller IDs for the public page."""
+    global _cached_line
+    sender = os.getenv("TWILIO_PHONE_NUMBER", "")
+    if not auto_line(sender) or not configured(os.getenv("NVIDIA_API_KEY")):
+        return {"status": "unavailable"}
+    with _line_lock:
+        until, pinned, status = _cached_line
+        if time.monotonic() >= until or sender != pinned:
+            status = "unavailable"
+            try:
+                check, _ = inspect_voice(include_callers=False)
+                if check["plan"] == "Trial":
+                    status = "trial"
+                elif (
+                    check["plan"] == "Full"
+                    and check["webhook"] == "matched"
+                    and check["model"]
+                    and check["voice"]
+                    and check["demo"]
+                ):
+                    status = "configured"
+                logging.getLogger("uvicorn.error").info(
+                    "Wadjet phone check plan=%s webhook=%s voice=%s status=%s",
+                    check["plan"],
+                    check["webhook"],
+                    check["voice"],
+                    status,
+                )
+            except HTTPException:
+                logging.getLogger("uvicorn.error").warning("Wadjet phone check unavailable")
+            _cached_line = (time.monotonic() + 120, sender, status)
+    if status == "configured":
+        return {"status": status, "number": sender}
+    return {"status": status}

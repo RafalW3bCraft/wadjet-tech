@@ -113,3 +113,59 @@ def test_withdrawal_stays_local(browser, monkeypatch, answer):
     monkeypatch.setattr(httpx.AsyncClient, "post", unexpected)
     response = browser.post("/demo/intent", json=TURN | {"answer": answer})
     assert response.json() == {"intent": "stop"}
+
+
+@pytest.mark.parametrize(
+    "plan,hook,voice,status",
+    [
+        ("Trial", True, True, "trial"),
+        ("Full", True, True, "configured"),
+        ("Full", False, True, "unavailable"),
+        ("Full", True, False, "unavailable"),
+        ("unknown", True, True, "unavailable"),
+    ],
+)
+def test_line_qualification(browser, monkeypatch, plan, hook, voice, status):
+    from wadjet_tech.api import voice_checks
+
+    monkeypatch.setattr(voice_checks, "_cached_line", (0, "", ""))
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC" + "a" * 32)
+    sender = "+15550100001"
+    monkeypatch.setenv("TWILIO_PHONE_NUMBER", sender)
+    requests = []
+
+    def get(url, **kwargs):
+        requests.append(url)
+        assert "OutgoingCallerIds" not in url
+        if "IncomingPhoneNumbers" in url:
+            line = {
+                "phone_number": sender,
+                "voice_url": ORIGIN + "/twilio/voice",
+                "voice_method": "POST" if hook else "GET",
+                "capabilities": {"voice": voice},
+            }
+            payload = {"incoming_phone_numbers": [line]}
+        else:
+            payload = {"status": "active", "type": plan}
+        return httpx.Response(200, json=payload, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", get)
+    for pin in ["false", "auto:1111", "auto", ""]:
+        monkeypatch.setenv("WADJET_DEMO_NUMBER", pin)
+        assert browser.get("/demo/phone").json() == {"status": "unavailable"}
+    assert not requests
+    monkeypatch.setenv("WADJET_DEMO_NUMBER", "auto:0001")
+    page = browser.get("/practice").text
+    assert 'id="lineCheck"' in page and sender not in page
+    expected = {"status": status}
+    if status == "configured":
+        expected["number"] = sender
+    for _ in range(3):
+        result = browser.get("/demo/phone")
+        assert result.json() == expected
+        assert result.headers["cache-control"] == "no-store"
+    assert len(requests) == (1 if plan == "unknown" else 2)
+    monkeypatch.setenv("WADJET_DEMO_NUMBER", "false")
+    assert browser.get("/demo/phone").json() == {"status": "unavailable"}
+    monkeypatch.delenv("WADJET_PUBLIC_PAGE")
+    assert browser.get("/demo/phone").status_code == 404

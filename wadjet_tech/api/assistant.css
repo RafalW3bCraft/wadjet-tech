@@ -551,6 +551,7 @@ input[type="checkbox"] {
   height: 20px;
   accent-color: var(--accent);
 }
+#lineCheck,
 #offline {
   background: #f2f1ff;
   padding: 14px;

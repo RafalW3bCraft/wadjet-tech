@@ -56,10 +56,25 @@ Run the browser test against that local server with Playwright and Chromium inst
 using `python eval/check_assistant.py`. Set CHROMIUM_PATH for an existing browser binary.
 The test simulates speech APIs and covers four screen sizes.
 
-The free Render instance uses the public listener only. The rehearsal call button opens
-the phone dialer only when WADJET_DEMO_NUMBER contains an approved E.164 demo
-line, the origin is configured and both provider credentials are set. Set the number
-last, after verifying an inbound call. The literal value false disables a placeholder.
+### Dial-in readiness
+
+The public rehearsal at [wadjet.tech/practice](https://wadjet.tech/practice) is separate
+from a Twilio call. In **Call by phone**, the operator can opt into a read-only
+Twilio lookup by setting `WADJET_DEMO_NUMBER=auto:NNNN` with the last four digits
+of the approved Twilio number. Use only a dedicated demo line.
+The server uses its configured Account SID, token and phone number to check for
+an active Full account, a voice-capable line and a direct POST webhook matching
+`TWILIO_PUBLIC_ORIGIN` plus `/twilio/voice`. It also requires a model key.
+A trial or failed lookup keeps the dial link hidden. Results are cached for two
+minutes per worker. No caller IDs are fetched for this check. Recheck the suffix
+after an upgrade or number change. Set the variable to `false` to disable the link.
+An explicit E.164 demo number remains supported for a manually tested installation.
+
+Configuration alone does not prove a working call. Confirm the AI/ML terms, verify
+a real conversation from a separate phone and check the closing time before
+submission. Open the practice page first to wake a sleeping web service.
+The public dial-in flow is independent of the paid outbound question feature.
+
 In an account-enabled deployment, the owner can open Admin → Check Twilio setup.
 This read-only check reports the account type, inbound webhook match, demo number
 match and whether a model key is configured. It also compares existing members

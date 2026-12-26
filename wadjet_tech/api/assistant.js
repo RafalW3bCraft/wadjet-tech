@@ -385,10 +385,37 @@
     $("clear").close();
     reset();
   };
+  let checkingLine = false;
+  async function checkLine() {
+    const node = $("lineCheck");
+    if (!node || checkingLine) return;
+    checkingLine = true;
+    node.textContent = "Checking the Twilio line…";
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12500);
+    try {
+      const result = await fetch("/demo/phone", {signal: controller.signal});
+      if (!result.ok) throw new Error();
+      const {number, status} = await result.json();
+      if (status === "configured" && /^\+[1-9][0-9]{7,14}$/.test(number)) {
+        const dial = el("a", "primary", "Dial " + number);
+        dial.href = "tel:" + number;
+        node.replaceChildren(dial);
+      } else if (status === "trial") {
+        node.textContent = "This line is on a Twilio trial. Two-way phone calls need ConversationRelay. You can still rehearse here with voice or chat.";
+      } else throw new Error();
+    } catch {
+      node.textContent = "We couldn't confirm the phone line. Reopen this panel to check again, or try browser voice.";
+    } finally {
+      clearTimeout(timer);
+      checkingLine = false;
+    }
+  }
   for (const b of document.querySelectorAll("[data-open]"))
     b.onclick = () => {
       stopAudio();
       $(b.dataset.open).showModal();
+      if (b.dataset.open === "phone") checkLine();
     };
   for (const b of document.querySelectorAll("[data-close]"))
     b.onclick = () => b.closest("dialog").close();

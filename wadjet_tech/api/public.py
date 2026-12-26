@@ -12,7 +12,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from wadjet_tech.api import accounts, alerts
+from wadjet_tech.api import accounts, alerts, voice_checks
 from wadjet_tech.api.routers import twilio_voice
 from wadjet_tech.voice.agent import classify, demo_appointment
 from wadjet_tech.voice.config import configured
@@ -60,6 +60,8 @@ async def welcome(request: Request) -> HTMLResponse:
             pass
         else:
             contact = f'<a class="primary" href="tel:{number}">Dial {number}</a>'
+    if number.startswith("auto:"):
+        contact = '<div id="lineCheck" role="status" aria-live="polite"></div>'
     visit = demo_appointment("web")
     page = (
         PAGE.replace("<!-- contact -->", contact)
@@ -80,6 +82,17 @@ async def welcome(request: Request) -> HTMLResponse:
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+@app.get("/demo/phone")
+def phone_status(response: Response):
+    require_page()
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        twilio_voice.origin()
+    except ValueError:
+        return {"status": "unavailable"}
+    return voice_checks.public_line()
 
 
 @app.get("/assets/{name}")
