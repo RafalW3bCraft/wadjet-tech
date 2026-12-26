@@ -399,7 +399,20 @@ def test_decline_without_provider_client(client, monkeypatch):
     )
 
 
-@pytest.mark.parametrize("phrase", ["Please, stop!", "I don't consent.", "I revoke consent"])
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Please, stop!",
+        "I don't consent.",
+        "I revoke consent",
+        "Stop calling me.",
+        "Please hang up!",
+        "Do not call me again.",
+        "End this call now.",
+        "No, stop.",
+        "Don’t call me again, please.",
+    ],
+)
 def test_withdraw_during_outage(client, monkeypatch, phrase):
     from wadjet_tech.voice import agent
 

@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from wadjet_tech.voice.agent import classify
+from wadjet_tech.voice.agent import classify, is_withdrawal
 
 
 @pytest.mark.parametrize("output", ["take_slot", "confirm, and change the booking", None])
@@ -13,3 +13,11 @@ async def test_nim_output_must_be_a_label_allowed_for_the_current_stage(monkeypa
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         assert await classify(client, "attendance", "Can you make Monday?", "Maybe") == "unclear"
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    ["Don't hang up", "Stop by Monday", "Please call me again", "Don't stop calling me"],
+)
+def test_withdrawal_requires_a_complete_request(phrase):
+    assert not is_withdrawal(phrase)

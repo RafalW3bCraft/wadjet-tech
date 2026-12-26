@@ -32,9 +32,10 @@ CHOICES = {
     "changes": ["no_changes", "reconsider"],
 }
 WITHDRAWAL = re.compile(
-    r"(?:please )?(?:stop|end|quit|exit|cancel|goodbye|bye|withdraw|"
+    r"(?:no )?(?:please )?(?:stop|end|quit|exit|cancel|goodbye|bye|withdraw|hang up|"
+    r"stop calling(?: me)?|(?:do not|dont) call me(?: again)?|"
     r"i (?:withdraw|revoke) (?:my )?consent|i (?:do not|dont) consent)"
-    r"(?: please| now| (?:the )?(?:chat|call|demo|check in))?"
+    r"(?: (?:the |this )?(?:chat|call|demo|check in))?(?: please| now)?"
 )
 COMMON = ["concern", "stop", "unclear"]
 NVIDIA_NIM_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
