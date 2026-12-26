@@ -6,7 +6,7 @@
 
 Wadjet Tech helps people remember an upcoming visit. Mira accepts a time by text or voice, asks for confirmation and can place a reminder call to an approved phone. A separate Twilio check-in explores consent, rescheduling and staff review with fictional appointments.
 
-**Release status** — The public application runs on the `twilio-conversation-relay` branch. The default branch contains the original CALL-E coordinator. Telephone delivery requires provider setup and verification. Keep real medical data out of this preview.
+**Release status** — The public application runs on the `twilio-conversation-relay` branch. The default branch also includes the telephone workspace. Telephone delivery requires provider setup and verification. Keep real medical data out of this preview.
 
 **Twilio Voice AI Hackathon · Track 1 · [MIT license](LICENSE)**
 
@@ -17,6 +17,10 @@ converts speech to text and plays interruptible replies. After explicit consent,
 NVIDIA NIM classifies completed answers. Explicit withdrawal and simple corrections are handled locally. Wadjet Tech controls the spoken
 questions, validates the intake and routes it through the same coordinator,
 policy engine and staff handoff queue used by the original outbound CALL-E flow.
+
+### Interactive questions
+
+Try “Can you call me and ask if Friday at noon works?” or “Call +14155550123 and ask if Friday works” with fictional data during development. Mira prepares an editable question. You can also select **Ask a question** to write it yourself. Review the recipient and billing, then confirm permission before starting a call. Ask “What did they say?” to check the saved outcome. A connection alone never confirms an answer. See the [telephone release plan](docs/telephone-release-plan.md) for provider requirements.
 
 ### Personal reminders
 

@@ -1,6 +1,6 @@
 # Telephone release plan
 
-Baseline [70cc009](https://github.com/RafalW3bCraft/wadjet-tech/tree/70cc0091ea80be01b8a404c7a4c526dad7c842d8). Work from the `twilio-conversation-relay` branch. This is a plan. The interactive outbound mode described below still needs implementation.
+Baseline [70cc009](https://github.com/RafalW3bCraft/wadjet-tech/tree/70cc0091ea80be01b8a404c7a4c526dad7c842d8). Work from the `twilio-conversation-relay` branch. The first interactive mode is implemented for one yes/no question. Provider acceptance and the remaining release checks below are still required.
 
 ## 1. Prove the inbound phone demo first
 
@@ -10,7 +10,15 @@ Baseline [70cc009](https://github.com/RafalW3bCraft/wadjet-tech/tree/70cc0091ea8
 - With fresh permission, test a fictional appointment by phone. Verify the AI disclosure, permission to process speech, interruption, correction, final spoken result and hangup. Separately test refusal and provider outage offline. No real patient data.
 - Release evidence should include the branch revision, date, webhook timing, masked call reference, final outcome and total charge. Do not log speech, phone numbers or keys in public artifacts.
 
-## 2. Add a separate interactive outbound mode
+## 2. Interactive outbound questions
+
+**Current behavior.** Chat can draft and revise one question. The recipient number stays out of the AI request when parsed locally. An explicit call review is required. The app stores delivery status and a separate answer in PostgreSQL without saving the question or transcript. The user can ask for a repeat or correct the answer. The Twilio path handles simple replies locally and uses NVIDIA for other replies after consent. CALL-E uses a separate task and result schema with its own billing and retention terms. No automatic fallback is allowed in question mode.
+
+**Operator setup.** Leave `WADJET_OUTBOUND_RELAY` unset on trial accounts. Only after verifying full ConversationRelay access, voice permissions, rates, the HTTPS origin and the NVIDIA configuration should an operator enable it with `1`. The account needs a platform credit and a time allowance of at least 60 seconds. Twilio calls in this mode have a maximum of 90 seconds or the approved limit, whichever is lower. The platform does not enforce a dollar cap. CALL-E has no platform duration cap. Never use it for a capped test without a verified provider-side limit.
+
+The signed `/twilio/question` WebSocket receives the question and job ID through TwiML parameters. It claims the reserved call once and never enters the fictional appointment flow. Signed POST requests to `/twilio/status/{job}` update the delivery ledger. Test callback ordering, listener refusal, correction and provider outages with synthetic fixtures before any live test.
+
+### Remaining release checklist and design targets
 
 1. Keep **Voice message** in `wadjet_tech/api/accounts.py` for playback and optional keypad acknowledgement. Add **Interactive AI call** to `workspace.js` only when readiness checks pass. Show the specific task, recipient, provider, data handling, duration and maximum cost before explicit confirmation. A chat response can propose a draft only.
 2. Extend `mc_calls` in `accounts.sql` with a unique request ID, mode, allowed task, consent timestamp, expiry, separate delivery and task outcomes, and a reserved budget. Store minimal task data with a deletion deadline. Lock the reviewed revision and reserve once. Block calls if the destination, credit, geographic permission, provider eligibility, fee ceiling or consent check fails. Never silently extend a short plan.

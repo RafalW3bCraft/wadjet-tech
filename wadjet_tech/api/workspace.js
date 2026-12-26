@@ -248,7 +248,7 @@
           (c.fallback_from ? c.fallback_from + " → " : "") +
           c.provider +
           " · " +
-          c.status,
+          c.status + (c.answer ? " · Answer: " + c.answer : ""),
       ),
       "",
       "Recent updates (up to 25)",
@@ -1118,6 +1118,8 @@
       );
       if (item.trial_rejection)
         line.append(node("small", "Twilio trial requires destination verification."));
+      if (item.purpose === "question")
+        line.append(info("Question · " + answerSummary(item)));
       if (item.status === "no-answer")
         line.append(node("small", "No one answered. The message did not play."));
       const settled = ["completed", "acknowledged"].includes(item.status);
@@ -1170,9 +1172,17 @@
   }
   $("history").onclick = () => guard(activity);
   const providerName = (p) => (p === "twilio" ? "Twilio" : "CALL-E");
+  function answerSummary(item) {
+    if (item.answer === "yes" || item.answer === "no")
+      return "Confirmed answer: " + item.answer + ".";
+    if (item.answer === "declined") return "The listener declined.";
+    return "No confirmed answer.";
+  }
   let chatConsent = false,
     turns = [],
     latestDraft = "",
+    latestQuestion = false,
+    questionRecipient = null,
     suggestionButton = null,
     pendingCall = null;
   function clearPlan() {
@@ -1196,23 +1206,23 @@
     msg.focus();
   }
   const indianMobile = (digits) => /^[6-9]\d{9}$/.test(digits);
-  function reviewNumber(digits, draft) {
+  function reviewNumber(digits, draft, interactive = false) {
     if (indianMobile(digits)) {
       if (zone === "Asia/Kolkata")
-        return call(draft, true, "+91" + digits, true);
+        return call(draft, true, "+91" + digits, true, interactive);
       showPlan(
         node("h3", "Which country is this number in?"),
         info(digits),
         info(draft, "readback"),
-        btn("Use India (+91)", () => call(draft, true, "+91" + digits, true)),
-        btn("Enter country code", () => call(draft, true, digits)),
+        btn("Use India (+91)", () => call(draft, true, "+91" + digits, true, interactive)),
+        btn("Enter country code", () => call(draft, true, digits, false, interactive)),
         btn("Cancel", cancelPlan),
       );
       return;
     }
-    return call(draft, true, digits);
+    return call(draft, true, digits, false, interactive);
   }
-  async function call(draft = "", custom = false, destination = null, addedIndia = false) {
+  async function call(draft = "", custom = false, destination = null, addedIndia = false, interactive = false, editing = false) {
     clearPlan();
     await load();
     if (user.disabled)
@@ -1233,7 +1243,7 @@
         btn("Open settings", settings),
       );
     const needsCode = destination && !destination.startsWith("+");
-    if ((!draft || needsCode || (custom && !destination && !user.approved)) && !canUseVisit) {
+    if ((editing || !draft || needsCode || (custom && !destination && !user.approved)) && !canUseVisit) {
       const to = node("input");
       to.id = "callTo";
       to.type = "tel";
@@ -1246,13 +1256,13 @@
       const field = node("textarea");
       field.id = "callText";
       field.value = draft;
-      field.maxLength = 240;
+      field.maxLength = interactive ? 140 : 240;
       field.rows = 2;
-      field.placeholder = "For example, bring the blue folder.";
-      const labelEl = node("label", "What should I say?");
+      field.placeholder = interactive ? "Does Friday at noon work for you?" : "For example, bring the blue folder.";
+      const labelEl = node("label", interactive ? "One yes/no question" : "What should I say?");
       labelEl.htmlFor = field.id;
       const edit = btn(
-        "Review message",
+        interactive ? "Review question" : "Review message",
         () => {
           if (!field.value.trim()) return error("Enter a short message first.");
           const number = to.value.replace(/[ ().-]/g, "");
@@ -1261,14 +1271,16 @@
             return error("Enter the recipient number with its country code.");
           }
           const message = field.value.trim().replace(/\s+/g, " ");
-          if (indianMobile(number)) return reviewNumber(number, message);
+          if (interactive && !/^[^?]{1,139}\?$/.test(message))
+            return error("Enter one yes/no question ending in a question mark (up to 140 characters).");
+          if (indianMobile(number)) return reviewNumber(number, message, interactive);
           if (number && !/^\+[1-9][0-9]{7,14}$/.test(number)) {
             to.focus();
             return error(
               "Include + and the country code, for example +14155550123.",
             );
           }
-          return call(message, true, number || null);
+          return call(message, true, number || null, false, interactive);
         },
         "primary",
       );
@@ -1280,6 +1292,7 @@
         info(
           "Enter a number with its country code. Get permission first. No Wadjet account is needed for the recipient. Leave out private details.",
         ),
+        ...(interactive ? [info("Mira asks permission, reads the question and confirms the answer. Keep private information out.")] : []),
         edit,
         btn("Cancel", cancelPlan),
       );
@@ -1293,7 +1306,7 @@
     const review = user;
     const summary = draft || label() + " · " + review.zone;
     const items = [
-      node("h3", draft ? "Your voice message" : "Call about your reminder"),
+      node("h3", interactive ? "Interactive AI call" : draft ? "Your voice message" : "Call about your reminder"),
       info(summary, "readback"),
       ...(destination ? [info("Recipient " + destination)] : []),
       ...(addedIndia ? [info("India (+91) added. Check the country and number before calling.")] : []),
@@ -1303,6 +1316,7 @@
     );
     function editMessage() {
       clearPlan();
+      if (interactive) return call(draft, true, destination, false, true, true);
       msg.value = "Call " + (destination || "me") + " and say " + draft;
       msg.oninput();
       msg.focus();
@@ -1336,6 +1350,12 @@
         order.sort((a, b) => rates[a] - rates[b]);
       mode = "scripted";
     }
+    if (interactive) {
+      if (!review.relay)
+        items.push(info("Interactive Twilio is unavailable. It needs ConversationRelay and a call limit of at least 60 seconds."));
+      if (!order.includes("calle")) items.push(info("Connect a personal CALL-E key in Settings for interactive calls."));
+      order = order.filter((p) => p === "calle" || review.relay);
+    }
     const routes = order.filter(
       (p) => p !== "twilio" || !draft || draft.length <= review.speech_limit,
     );
@@ -1354,7 +1374,7 @@
       showPlan(
         ...items,
         info(
-          destination
+          interactive ? "No interactive provider is ready. A voice message cannot collect a yes/no answer." : destination
             ? "No eligible route. Check Twilio credits and message length or connect CALL-E."
             : "No eligible route. Check your credits or connect CALL-E.",
         ),
@@ -1365,7 +1385,7 @@
       return;
     }
     const consent = field(
-      destination
+      interactive ? "I have permission for this AI call, processing replies and sharing the confirmed answer." : destination
         ? "I have the recipient’s permission to send this automated message now."
         : "I own this number and agree to an automated call now.",
       "checkbox",
@@ -1381,7 +1401,7 @@
     items.push(
       info(
         (destination
-          ? "Direct message"
+          ? interactive ? "Direct question" : "Direct message"
           : mode === "auto"
             ? "Automatic"
             : "Preferred") +
@@ -1396,7 +1416,7 @@
       let billing =
         route === "twilio"
           ? "Twilio · 1 platform credit, up to " +
-            review.seconds +
+            (interactive ? Math.min(90, review.seconds) : review.seconds) +
             " seconds. Playback may be cut short."
           : "CALL-E · Billed to your personal key. No platform time cap. May retain audio.";
       if (rates[route])
@@ -1404,7 +1424,7 @@
       items.push(info(billing));
     }
     if (
-      draft &&
+      !interactive && draft &&
       routes.includes("twilio") &&
       review.seconds >= 10
     )
@@ -1412,7 +1432,9 @@
         info("The call starts with “Automated message.” After your words, Twilio asks the listener to press 1 to confirm receipt. Trial accounts can call only destinations verified by Twilio."),
       );
     items.push(
-      info("The selected service receives the destination number and message."),
+      info(interactive
+        ? "Mira asks permission before the question. Twilio can send replies to NVIDIA. Only the outcome is saved in Wadjet."
+        : "The selected service receives the destination number and message."),
       consent.l,
     );
     const personal = field(
@@ -1420,8 +1442,8 @@
       "checkbox",
       false,
     );
-    if (destination && routes.includes("calle")) items.push(personal.l);
-    if (!destination && routes.length === 2) items.push(fallback.l);
+    if ((destination || interactive) && routes.includes("calle")) items.push(personal.l);
+    if (!interactive && !destination && routes.length === 2) items.push(fallback.l);
     const controls = node("div", "", "plan-buttons");
     const warning = node("p", "", "plan-alert");
     warning.setAttribute("role", "alert");
@@ -1443,7 +1465,7 @@
               return;
             }
             if (pendingCall !== plan || user?.id !== review.id) return;
-            const directCalle = !!destination && provider === "calle";
+            const directCalle = (!!destination || interactive) && provider === "calle";
             if (directCalle && !personal.i.checked) {
               warning.textContent = "Confirm CALL-E permission and billing first.";
               personal.i.focus();
@@ -1462,6 +1484,8 @@
                 visit: review.visit,
                 revision: review.revision,
                 message: draft || null,
+                interactive,
+                conversation_consent: interactive && consent.i.checked,
                 destination,
                 recipient_consent: !!destination,
                 calle_consent: directCalle && personal.i.checked,
@@ -1540,6 +1564,7 @@
     $("choices").replaceChildren(
       btn(user.visit ? "Change time" : "Set reminder", visit),
       btn("Voice message", () => call("", true)),
+      btn("Ask a question", () => call("", true, null, false, true)),
       btn("Call settings", settings),
       btn("My calls", activity),
     );
@@ -1551,6 +1576,8 @@
     suggestionButton?.remove();
     suggestionButton = null;
     latestDraft = "";
+    latestQuestion = false;
+    questionRecipient = null;
   }
   function home() {
     forgetSuggestion();
@@ -1638,7 +1665,8 @@
     );
   }
   $("aiMode").onclick = () => guard(aiMode);
-  async function ask(text) {
+  const questionRequest = /^(?:(?:can|could|would) you )?(?:please )?(?:(?:call|ring|phone) me (?:and )?)?ask (?:me |them )?(?:if|whether)\s+\S/i;
+  async function ask(text, number = null) {
     if (!user?.ai)
       return reply(
         "Try “call me and say bring my keys”, “set reminder” or “my calls”.",
@@ -1655,7 +1683,7 @@
             clearPlan();
             chatConsent = true;
             sync();
-            await ask(text);
+            await ask(text, number);
           },
           "primary",
         ),
@@ -1668,8 +1696,11 @@
     const epoch = sessionEpoch;
     const revise = !!latestDraft &&
       /^(?:(?:please|can you|could you) )?(?:make|change|replace|add|remove|use|translate|try|keep|turn|say|edit|shorter|longer|more|less|again)\b/i.test(text);
+    const question = (revise && latestQuestion) || questionRequest.test(text);
+    if (revise && latestQuestion) number = questionRecipient;
     const { reply: answer, suggestion } = await api("chat", {
       revise,
+      question,
       text,
       consent: true,
       history: turns,
@@ -1678,9 +1709,15 @@
     turns = [...turns, text, answer.slice(0, 480)].slice(-4);
     forgetSuggestion();
     reply("Mira AI · " + answer);
-    if (suggestion === "draft") latestDraft = answer;
+    if (suggestion === "draft") {
+      latestDraft = answer;
+      latestQuestion = question;
+      questionRecipient = question ? number : null;
+    }
     const options = new Map([
-      ["draft", ["Review as voice message", () => call(answer, true)]],
+      ["draft", question
+        ? ["Review as AI question", () => call(answer, true, number, false, true, true)]
+        : ["Review as voice message", () => call(answer, true)]],
       ["call", ["Prepare voice message", () => call("", true)]],
       ["activity", ["Check my calls", activity]],
       ["balance", ["Check my balance", () => process("balance")]],
@@ -1721,16 +1758,27 @@
         "Hi! What can I help with? I can send a voice message to a number you enter with permission, save a reminder or show recent calls.",
       );
     if (latestDraft && /^(?:please )?(?:send|call|review|use|read) (?:it|that|the draft)(?: to me)?[.!]?$/i.test(a))
-      return call(latestDraft, true);
-    if (user && /^(?:(?:did|has) (?:my |the )?(?:last )?call (?:go through|connect|work)|what happened (?:with|to) my (?:last )?call|last call status)[?.!]*$/i.test(a)) {
+      return call(latestDraft, true, questionRecipient, false, latestQuestion, latestQuestion);
+    if (user && /^(?:(?:did|has) (?:my |the )?(?:last )?call (?:go through|connect|work)|what happened (?:with|to) my (?:last )?call|last call status|what did they say|did they (?:agree|say yes)|what was (?:their|the) answer)[?.!]*$/i.test(a)) {
       return load().then(() => {
         const last = user.calls[0];
         if (!last) return reply("No calls appear in your activity yet.");
         reply("Your last " + providerName(last.provider) + " call is marked " +
-          last.status + ". " + (last.status === "acknowledged"
+          last.status + ". " + (last.purpose === "question" ? answerSummary(last) : last.status === "acknowledged"
             ? "The listener confirmed receipt."
             : "Receipt is unconfirmed. Open Activity to check the latest status."));
       });
+    }
+    const askRecipient = text.match(
+      /^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:call|ring|dial|phone)\s+(?:to\s+)?(\+?\d[\d ().-]{5,26}\d),?\s+(?:and\s+)?(ask (?:them )?(?:if|whether)\s+.+)$/i,
+    );
+    if (askRecipient) {
+      const number = askRecipient[1].replace(/[ ().-]/g, "");
+      const request = askRecipient[2];
+      if (!/^\+?[1-9]\d{7,14}$/.test(number) || /\+?[0-9][0-9 ().-]{6,}[0-9]/.test(request))
+        return reply("Use one recipient number and keep phone numbers out of the question.");
+      // Keep the destination out of model input and history, including edits.
+      return user?.ai ? ask(request, number) : gated(() => call("", true, number, false, true))();
     }
     const recipient = text.match(
       /^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:call|ring|dial|phone)\s+(?:to\s+)?(\+?\d[\d ().-]{5,26}\d)(?:\s+now)?(?:,?\s*(?:and\s+)?(?:say|tell them|read|with (?:the )?message|about|:)[ :,“"]+(.+))?[.!?]?$/i,
@@ -1738,7 +1786,7 @@
     if (recipient) {
       const digits = recipient[1].replace(/[ ().-]/g, "");
       const draft = (recipient[2] || latestDraft || "").replace(/[”"]$/, "").trim();
-      const review = () => reviewNumber(digits, draft);
+      const review = () => reviewNumber(digits, draft, !recipient[2] && latestQuestion);
       if (/^\+?[1-9]\d{7,14}$/.test(digits))
         return user ? review() : auth(false, review);
       return reply("Check the number and include + and the country code.");
@@ -1796,6 +1844,9 @@
         reply(label() + " · " + user.zone);
         card();
       });
+    if (questionRequest.test(text) &&
+        !/\+?[0-9][0-9 ().-]{6,}[0-9]/.test(text))
+      return user?.ai ? ask(text) : gated(() => call("", true, null, false, true))();
     const direct = text.match(
       /^(?:please )?(?:call|ring|phone) me(?: now)?(?: and)?(?: say| tell me| read| with (?:the )?message|:)[ :,“"]+(.+)/i,
     );

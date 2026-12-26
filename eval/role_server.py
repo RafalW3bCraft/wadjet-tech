@@ -70,6 +70,8 @@ def main():
         elif host == "integrate.api.nvidia.com":
             messages = json.loads(request.content)["messages"]
             answer = "Please bring the blue folder."
+            if "ONLY one natural yes/no question" in messages[0]["content"]:
+                answer = "Does Friday at noon work for you?"
             if messages[-1]["content"].startswith("Make it"):
                 assert messages[-2]["content"] == answer
                 assert "previous assistant draft" in messages[0]["content"]
@@ -79,11 +81,12 @@ def main():
             result = {"upload_url": "https://example.invalid/clip", "id": "local",
                       "status": "completed", "text": "How many calls do I have left?"}
         elif host == "api.heycall-e.com":
+            is_question = json.loads(request.content)["result_schema"]["required"] == ["answer"]
             result = {
                 "id": "local",
                 "status": "completed",
                 "result_status": "available",
-                "result": {"acknowledged": True},
+                "result": {"answer": "yes"} if is_question else {"acknowledged": True},
             }
         else:
             raise AssertionError("Unexpected network request")

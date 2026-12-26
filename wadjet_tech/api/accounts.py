@@ -28,6 +28,7 @@ from starlette.concurrency import run_in_threadpool
 from twilio.twiml.voice_response import VoiceResponse
 
 from wadjet_tech.api import alerts, media, routing, voice_checks
+from wadjet_tech.voice import question
 from wadjet_tech.voice.agent import DEFAULT_NVIDIA_MODEL, NVIDIA_NIM_URL
 from wadjet_tech.voice.config import configured, credential
 
@@ -168,6 +169,16 @@ def ai_enabled():
     return os.getenv("WADJET_WEB_AI") == "1" and configured(os.getenv("NVIDIA_API_KEY"))
 
 
+def relay_enabled(u):
+    return (
+        os.getenv("WADJET_OUTBOUND_RELAY") == "1"
+        and platform_ready()
+        and u["seconds"] >= 60
+        and configured(os.getenv("NVIDIA_API_KEY"))
+        and os.getenv("TWILIO_PUBLIC_ORIGIN", "").startswith("https://")
+    )
+
+
 def interpret(request, data, *, chat=False):
     if not ai_enabled():
         fail(404, "Command matching is off.")
@@ -225,11 +236,24 @@ def interpret(request, data, *, chat=False):
             "or a booking. Never request secrets, personal or medical details. Do not give "
             "medical advice. Use plain text, no links."
         )
-        drafting = bool(re.search(r"\b(draft|write|compose|rewrite|shorten)\b", text, re.I))
+        ask_question = bool(re.match(
+            r"^(?:(?:can|could|would) you )?(?:please )?"
+            r"(?:(?:call|ring|phone) me (?:and )?)?ask (?:me |them )?(?:if|whether)\s+\S",
+            text, re.I,
+        ))
+        drafting = ask_question or bool(re.search(
+            r"\b(draft|write|compose|rewrite|shorten)\b", text, re.I
+        ))
         if data.get("revise") is True and history:
             drafting = True
             instructions += " Apply the requested edit to the previous assistant draft."
-        if drafting:
+        if ask_question or (drafting and data.get("question") is True):
+            instructions += (
+                " Produce ONLY one natural yes/no question to read to the listener, "
+                "ending with a question mark, preferably under 65 characters. Preserve "
+                "the time and topic. Do not offer to draft, add a label or ask for details."
+            )
+        elif drafting:
             instructions += (
                 " The user wants a draft. Respond with ONLY the exact sentence to be read aloud,"
                 " at most 65 characters. Use the topic provided. No quotes or commentary."
@@ -283,7 +307,9 @@ def interpret(request, data, *, chat=False):
                 answer = " ".join(answer.split()).strip('“”"')
                 if not answer or len(answer) > 240:
                     suggestion = None
-            return response({"reply": answer[:800], **({"suggestion": suggestion} if suggestion else {})})
+            return response({
+                "reply": answer[:800], **({"suggestion": suggestion} if suggestion else {})
+            })
         label = answer.lower().strip(' ."*`\n')
     except (httpx.HTTPError, ValueError, KeyError, AttributeError, IndexError, TypeError):
         fail(503, "AI matching unavailable. Use the buttons.")
@@ -327,7 +353,7 @@ def state(db, u):
     ).fetchone()["n"]
     calls = db.execute(
         "SELECT id,provider,status,seconds,created,purpose,fallback_from,recipient_call,"
-        "destination_last4,destination_tag,trial_rejection "
+        "destination_last4,destination_tag,trial_rejection,answer "
         "FROM mc_calls WHERE uid=%s "
         "ORDER BY created DESC LIMIT 15",
         (u["id"],),
@@ -356,6 +382,7 @@ def state(db, u):
         "platform": platform_ready(),
         "routing": routing.plan(u, platform_ready()),
         "speech_limit": speech_limit(u),
+        "relay": relay_enabled(u),
         "ai": ai_enabled(),
         "bootstrap": not db.execute("SELECT 1 FROM mc_users WHERE admin").fetchone(),
     }
@@ -667,23 +694,25 @@ def provider_request(u, record, creating):
                     "details or take other actions. Message: "
                     + json.dumps(record["message"], ensure_ascii=False)
                 )
+            payload = {
+                "task": task,
+                "result_schema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "acknowledged": {
+                            "type": "boolean",
+                            "description": "True only on confirmed receipt.",
+                        }
+                    },
+                    "required": ["acknowledged"],
+                },
+            }
+            if record["purpose"] == "question":
+                payload = question.calle_payload(record["message"])
             return httpx.post(
                 CALLE,
-                json={
-                    "phone": u["phone"],
-                    "task": task,
-                    "result_schema": {
-                        "type": "object",
-                        "additionalProperties": False,
-                        "properties": {
-                            "acknowledged": {
-                                "type": "boolean",
-                                "description": "True only on confirmed receipt.",
-                            }
-                        },
-                        "required": ["acknowledged"],
-                    },
-                },
+                json={"phone": u["phone"], **payload},
                 headers=headers,
                 timeout=30,
             )
@@ -693,12 +722,14 @@ def provider_request(u, record, creating):
     url = f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls"
     if creating:
         xml = VoiceResponse()
-        if record.get("trial"):
+        origin = os.getenv("TWILIO_PUBLIC_ORIGIN", "").rstrip("/")
+        if record["purpose"] == "question":
+            question.attach(xml, origin, record["id"], record["message"])
+        elif record.get("trial"):
             xml.say(
                 "Hello, this is Mira from Wadjet Tech. This is an automated test call. Thank you."
             )
         elif record.get("message"):
-            origin = os.getenv("TWILIO_PUBLIC_ORIGIN", "").rstrip("/")
             if record["seconds"] >= 10 and origin.startswith("https://"):
                 # Listen during playback, even on the ten-second free plan.
                 gather = xml.gather(
@@ -716,6 +747,13 @@ def provider_request(u, record, creating):
         else:
             xml.say(f"Mira here. Your reminder is for {date}.")
         xml.hangup()
+        callbacks = {}
+        if origin.startswith("https://"):
+            callbacks = {
+                "StatusCallback": origin + "/twilio/status/" + record["id"],
+                "StatusCallbackEvent": ["initiated", "ringing", "answered", "completed"],
+                "StatusCallbackMethod": "POST",
+            }
         return httpx.post(
             url + ".json",
             data={
@@ -724,6 +762,7 @@ def provider_request(u, record, creating):
                 "Twiml": str(xml),
                 "TimeLimit": record["seconds"],
                 "Timeout": 20,
+                **callbacks,
             },
             auth=auth,
             timeout=12,
@@ -844,6 +883,7 @@ def call(request, action, data):
     destination = data.get("destination") if action == "call" else None
     message = data.get("message") if action == "call" else None
     backup = data.get("backup") if action == "call" else None
+    interactive = action == "call" and data.get("interactive") is True
     if message is not None:
         if (
             not isinstance(message, str)
@@ -868,6 +908,16 @@ def call(request, action, data):
             provider = "twilio" if trial else data.get("provider")
             if provider not in ("twilio", "calle") or data.get("consent") is not True:
                 fail(400, "Confirm the call and billing source.")
+            if interactive:
+                if (
+                    not question.valid(message)
+                    or backup is not None
+                    or data.get("conversation_consent") is not True
+                    or (provider == "calle" and data.get("calle_consent") is not True)
+                ):
+                    fail(400, "Review one yes/no question and confirm AI call permission.")
+                if provider == "twilio" and not relay_enabled(u):
+                    fail(403, "Interactive Twilio calls require an enabled relay and 60 seconds.")
             tag = None
             if (
                 not trial
@@ -918,6 +968,14 @@ def call(request, action, data):
                 )
             else:
                 own_key(u)
+            purpose = "test" if trial else "message" if message else "reminder"
+            seconds = u["seconds"] if provider == "twilio" else None
+            if interactive:
+                purpose = "question"
+                if seconds is not None:
+                    seconds = min(seconds, 90)
+            elif trial:
+                seconds = min(u["seconds"], 10)
             record = db.execute(
                 "INSERT INTO mc_calls(id,uid,provider,purpose,seconds,recipient_call,"
                 "destination_tag,destination_last4) "
@@ -926,12 +984,8 @@ def call(request, action, data):
                     ident,
                     u["id"],
                     provider,
-                    "test" if trial else "message" if message else "reminder",
-                    min(u["seconds"], 10)
-                    if trial
-                    else u["seconds"]
-                    if provider == "twilio"
-                    else None,
+                    purpose,
+                    seconds,
                     destination is not None,
                     tag,
                     destination[-4:] if destination else None,
@@ -949,6 +1003,7 @@ def call(request, action, data):
     rejected = False
     trial_rejection = False
     details = {}
+    answer = None
     try:
         depleted = backup and record["provider"] == "twilio" and routing.empty_platform_balance()
         if not depleted:
@@ -998,7 +1053,11 @@ def call(request, action, data):
             elif payload.get("result_status") == "available" and isinstance(
                 payload.get("result"), dict
             ):
-                if payload["result"].get("acknowledged") is True:
+                if record["purpose"] == "question":
+                    candidate = payload["result"].get("answer")
+                    if candidate in ("yes", "no", "declined", "unconfirmed"):
+                        answer = candidate
+                elif payload["result"].get("acknowledged") is True:
                     status = "acknowledged"
         if status not in {
             "processing",
@@ -1030,11 +1089,13 @@ def call(request, action, data):
         saved = db.execute(
             "UPDATE mc_calls SET status=CASE WHEN status='acknowledged' OR "
             "(provider='twilio' AND status IN "
-            "('completed','failed','busy','no-answer','canceled')) "
+            "('completed','failed','busy','no-answer','canceled')) OR "
+            "(progress_seq>=0 AND %s NOT IN ('completed','failed','busy','no-answer','canceled')) "
             "THEN status ELSE %s END,"
-            "remote=%s,trial_rejection=trial_rejection OR %s "
+            "remote=COALESCE(remote,%s),trial_rejection=trial_rejection OR %s,"
+            "answer=COALESCE(answer,%s) "
             "WHERE id=%s AND uid=%s RETURNING status",
-            (status, ref, trial_rejection, ident, u["id"]),
+            (status, status, ref, trial_rejection, answer, ident, u["id"]),
         ).fetchone()
         status = saved["status"]
         if creating:

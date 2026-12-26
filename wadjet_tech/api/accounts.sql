@@ -63,3 +63,8 @@ CREATE INDEX IF NOT EXISTS mc_direct_recent ON mc_calls(created DESC) WHERE reci
 CREATE INDEX IF NOT EXISTS mc_destination_recent ON mc_calls(destination_tag,created DESC)
  WHERE destination_tag IS NOT NULL;
 ALTER TABLE mc_calls ADD COLUMN IF NOT EXISTS trial_rejection boolean NOT NULL DEFAULT false;
+
+-- Delivery and the listener's confirmed answer have independent lifecycles.
+ALTER TABLE mc_calls ADD COLUMN IF NOT EXISTS answer text;
+ALTER TABLE mc_calls ADD COLUMN IF NOT EXISTS relay_started boolean NOT NULL DEFAULT false;
+ALTER TABLE mc_calls ADD COLUMN IF NOT EXISTS progress_seq integer NOT NULL DEFAULT -1;

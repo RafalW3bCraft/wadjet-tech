@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+import re
 import time
 from datetime import datetime
 from urllib.parse import parse_qsl, urlsplit
@@ -16,6 +17,7 @@ from twilio.twiml.voice_response import Connect, VoiceResponse
 from wadjet_tech.api import store
 from wadjet_tech.engine.coordinator import CoordinationEngine
 from wadjet_tech.engine.handoff import HandoffGenerator
+from wadjet_tech.voice import question
 from wadjet_tech.voice.agent import GREETING, RelayCall, demo_appointment
 from wadjet_tech.voice.config import configured, credential
 
@@ -75,7 +77,67 @@ async def signed_call_sid(request: Request) -> str:
     if len(ids) != 1 or not isinstance(ids[0], str) or not ids[0] or ids[0].strip() != ids[0]:
         raise HTTPException(400, "Expected one CallSid")
     request.state.confirmed = form.getlist("Digits") == ["1"]
+    request.state.twilio_form = form
     return ids[0]
+
+
+def progress(job, sid, status, seq):
+    from wadjet_tech.api.accounts import connection
+
+    with connection() as db:
+        # A signed event may arrive before the REST response. Bind the SID once.
+        db.execute(
+            "UPDATE mc_calls SET remote=%s,status=%s,progress_seq=%s "
+            "WHERE id=%s AND provider='twilio' AND (remote IS NULL OR remote=%s) "
+            "AND progress_seq<%s AND status NOT IN "
+            "('completed','acknowledged','failed','rejected','canceled','busy','no-answer')",
+            (sid, status, seq, job, sid, seq),
+        )
+
+
+@router.post("/status/{job}", status_code=204)
+async def status_update(job: str, request: Request):
+    sid = await signed_call_sid(request)
+    form = request.state.twilio_form
+    status = form.get("CallStatus")
+    seq = form.get("SequenceNumber", "")
+    if (
+        os.getenv("WADJET_ACCOUNTS") != "1"
+        or not re.fullmatch("[a-f0-9]{32}", job)
+        or not re.fullmatch("[0-9]{1,9}", seq)
+        or status not in (
+            "queued", "initiated", "ringing", "in-progress", "completed", "busy",
+            "failed", "no-answer", "canceled",
+        )
+    ):
+        raise HTTPException(400, "Invalid call progress event")
+    await asyncio.to_thread(progress, job, sid, status, int(seq))
+    return Response(status_code=204)
+
+
+def start_question(job, sid):
+    from wadjet_tech.api.accounts import connection
+
+    with connection() as db:
+        return db.execute(
+            "UPDATE mc_calls SET relay_started=true,remote=%s WHERE id=%s "
+            "AND provider='twilio' AND purpose='question' AND NOT relay_started "
+            "AND created>now()-interval '5 minutes' AND (remote IS NULL OR remote=%s) "
+            "AND status IN ('submitting','accepted','queued','initiated','ringing',"
+            "'in-progress','unknown') RETURNING id",
+            (sid, job, sid),
+        ).fetchone() is not None
+
+
+def finish_question(job, sid, answer):
+    from wadjet_tech.api.accounts import connection
+
+    with connection() as db:
+        db.execute(
+            "UPDATE mc_calls SET answer=%s WHERE id=%s AND remote=%s "
+            "AND purpose='question' AND relay_started AND answer IS NULL",
+            (answer, job, sid),
+        )
 
 
 def acknowledge_message(sid: str):
@@ -119,6 +181,7 @@ async def answer(request: Request):
     return Response(str(response), media_type="application/xml")
 
 
+@router.websocket("/question")
 @router.websocket("/relay")
 async def relay(socket: WebSocket):
     try:
@@ -144,6 +207,28 @@ async def relay(socket: WebSocket):
         sid = setup.get("callSid") if isinstance(setup, dict) else None
         if not isinstance(sid, str) or not sid or setup.get("type") != "setup":
             await socket.close(code=1008)
+            return
+        if socket.url.path == "/twilio/question":
+            params = setup.get("customParameters")
+            if not isinstance(params, dict):
+                await socket.close(code=1008)
+                return
+            job = params.get("job")
+            prompt = params.get("question")
+            if (
+                os.getenv("WADJET_ACCOUNTS") != "1"
+                or os.getenv("WADJET_OUTBOUND_RELAY") != "1"
+                or not isinstance(job, str)
+                or not re.fullmatch("[a-f0-9]{32}", job)
+                or not question.valid(prompt)
+                or not await asyncio.to_thread(start_question, job, sid)
+            ):
+                await socket.close(code=1008)
+                return
+            answer = await question.converse(socket, prompt)
+            await asyncio.to_thread(finish_question, job, sid, answer)
+            if socket.client_state == WebSocketState.CONNECTED:
+                await socket.send_json({"type": "end"})
             return
         if sid in store.appointments:
             await socket.close(code=1008)

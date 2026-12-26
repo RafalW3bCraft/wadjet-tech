@@ -999,3 +999,113 @@ def test_speech_never_truncates_or_submits_empty_commands(monkeypatch, transcrip
         media.speech(b"fixture")
     assert exc.value.status_code == 422
     assert methods == ["POST", "POST", "GET", "DELETE"]
+
+
+def test_question_relay_requires_permission_and_confirms_correction(users, monkeypatch):
+    from xml.etree import ElementTree
+
+    from starlette.websockets import WebSocketDisconnect
+    from twilio.request_validator import RequestValidator
+
+    from wadjet_tech.voice import question
+
+    owner, c = users
+    prepare(owner, c)
+    draft = "Does Friday at noon work?"
+    args = dict(interactive=True, message=draft, conversation_consent=True)
+    send(c, "call", 403, **order(c), **args)
+    adjust(owner, c, plan="premium", seconds=120)
+    monkeypatch.setenv("NVIDIA_API_KEY", "offline")
+    send(c, "call", 403, **order(c), **args)
+    monkeypatch.setenv("WADJET_OUTBOUND_RELAY", "1")
+    assert send(c, "me")["relay"]
+    body = order(c) | args
+    for change in (dict(message="Not a question"), dict(conversation_consent=False),
+                   dict(backup="calle"), dict(message="Two? Questions?")):
+        send(c, "call", 400, **(body | change))
+    attempts = []
+    sid = "CA" + uuid4().hex
+    signer = RequestValidator(os.environ["TWILIO_AUTH_TOKEN"])
+    path = "/twilio/status/" + body["id"]
+
+    def notify(seq, status, ref=sid):
+        fields = {"CallSid": ref, "SequenceNumber": str(seq), "CallStatus": status}
+        headers = {"X-Twilio-Signature": signer.compute_signature(ORIGIN + path, fields)}
+        assert c.post(path, data=fields, headers=headers).status_code == 204
+
+    def submit(url, data, **kw):
+        assert data["StatusCallback"] == ORIGIN + path and data["TimeLimit"] == 90
+        assert data["StatusCallbackEvent"] == ["initiated", "ringing", "answered", "completed"]
+        relay = ElementTree.fromstring(data["Twiml"]).find("Connect/ConversationRelay")
+        assert relay.get("url") == "wss://wadjet.test/twilio/question"
+        attempts.append({x.get("name"): x.get("value") for x in relay.findall("Parameter")})
+        notify(1, "ringing")
+        return result(url, sid=sid, status="queued")
+
+    monkeypatch.setattr(httpx, "post", submit)
+    for _ in range(2):
+        assert send(c, "call", **body)["status"] == "ringing"
+    assert attempts == [{"job": body["id"], "question": draft}]
+    assert c.post(path, data={"CallSid": sid}).status_code == 403
+    notify(0, "initiated")
+    notify(2, "completed", "CAother")
+    assert send(c, "me")["calls"][0]["status"] == "ringing"
+    notify(2, "in-progress")
+    seen = []
+
+    async def classify(prompt, speech):
+        seen.append((prompt, speech))
+        return "yes"
+
+    monkeypatch.setattr(question, "interpret", classify)
+    route = "/twilio/question"
+    signature = signer.compute_signature(ORIGIN + route, {})
+    headers = {"X-Twilio-Signature": signature}
+    setup = {"type": "setup", "callSid": sid, "customParameters": attempts[0]}
+    with c.websocket_connect(route, headers=headers) as ws:
+        ws.send_json(setup)
+        for speech, expected in [("yes", draft), ("repeat", draft),
+                                 ("Works for me", "heard yes"), ("no", draft),
+                                 ("no", "heard no")]:
+            ws.send_json({"type": "prompt", "voicePrompt": speech, "last": True})
+            assert expected in ws.receive_json()["token"]
+        ws.send_json({"type": "prompt", "voicePrompt": "yes", "last": True})
+        assert ws.receive_json() == {"type": "end"}
+    with pytest.raises(WebSocketDisconnect):
+        with c.websocket_connect(route, headers=headers) as ws:
+            ws.send_json(setup)
+            ws.receive_json()
+    assert seen == [(draft, "Works for me")]
+    notify(3, "completed")
+    notify(3, "completed")
+    notify(4, "ringing")
+    state = send(c, "me")
+    assert state["calls"][0]["answer"] == "no"
+    assert state["calls"][0]["status"] == "completed"
+    assert state["credits"] == 2 and draft not in str(state)
+
+
+def test_question_calle_explicit_billing_and_structured_answer(users, monkeypatch):
+    _, c = users
+    send(c, "key", key=secrets.token_urlsafe(30))
+    args = order(c, "calle") | dict(
+        destination=PHONE, recipient_consent=True, interactive=True,
+        conversation_consent=True, message="Does Friday work?",
+    )
+    send(c, "call", 400, **args)
+
+    def submit(url, json, **kw):
+        assert json["result_schema"]["required"] == ["answer"]
+        assert args["message"] in json["task"]
+        return result(url, id="local", status="completed", result_status="pending")
+
+    monkeypatch.setattr(httpx, "post", submit)
+    assert send(c, "call", **args, calle_consent=True)["status"] == "processing"
+    assert not send(c, "me")["calls"][0]["answer"]
+    for answer in ("unauthorized answer", "yes"):
+        monkeypatch.setattr(httpx, "get", lambda url, value=answer, **kw: result(
+            url, 200, id="local", status="completed", result_status="available",
+            result={"answer": value},
+        ))
+        send(c, "refresh", id=args["id"])
+        assert send(c, "me")["calls"][0]["answer"] == ("yes" if answer == "yes" else None)
