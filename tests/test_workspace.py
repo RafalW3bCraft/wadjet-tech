@@ -1109,3 +1109,27 @@ def test_question_calle_explicit_billing_and_structured_answer(users, monkeypatc
         ))
         send(c, "refresh", id=args["id"])
         assert send(c, "me")["calls"][0]["answer"] == ("yes" if answer == "yes" else None)
+
+
+def test_question_rewrites_model_promises_without_placing_calls(users, monkeypatch):
+    _, c = users
+    monkeypatch.setenv("WADJET_WEB_AI", "1")
+    monkeypatch.setenv("NVIDIA_API_KEY", "offline")
+    monkeypatch.setattr(accounts, "AI_TURNS", accounts.deque())
+
+    def model(url, json, **kwargs):
+        assert url == accounts.NVIDIA_NIM_URL
+        assert "call me" not in json["messages"][-1]["content"].lower()
+        invalid = "Sure, I can call you and ask if Friday at noon works."
+        return result(url, 200, choices=[{"message": {"content": invalid}}])
+
+    monkeypatch.setattr(httpx, "post", model)
+    text = "Can you call me and ask if Friday at noon works?"
+    original = send(c, "chat", consent=True, text=text)
+    assert original == {"reply": "Does Friday at noon work for you?", "suggestion": "draft"}
+    revised = send(c, "chat", consent=True, text="Make it Saturday at 2 pm instead.",
+                   revise=True, question=True, history=[text, original["reply"]])
+    assert revised == {"reply": "Does Saturday at 2 pm work for you?", "suggestion": "draft"}
+    manual = send(c, "chat", consent=True, text="Ask if they want to come")
+    assert manual["suggestion"] == "question" and "Sure" not in manual["reply"]
+    assert send(c, "me")["calls"] == []

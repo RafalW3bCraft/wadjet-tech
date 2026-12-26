@@ -30,6 +30,34 @@ def valid(text):
     )
 
 
+def draft(candidate, request, previous):
+    """Keep model commentary out of the question, even when it looks like a draft."""
+    candidate = " ".join(candidate.split()).strip('“”"').removeprefix("DRAFT: ").strip()
+    if (
+        valid(candidate)
+        and re.match(
+            r"^(?:am|is|are|was|were|do|does|did|have|has|can|could|will|would|shall|should|may)\b",
+            candidate,
+            re.I,
+        )
+        and not re.search(r"\b(?:call|dial) (?:you|them) and ask\b", candidate, re.I)
+    ):
+        return candidate
+    # For a narrow scheduling pattern we can preserve the user's exact time.
+    schedule = re.fullmatch(
+        r"ask (?:them |me )?(?:if|whether) (.+?) works?( for .+?)?[?.!]*", request, re.I
+    )
+    if schedule:
+        result = f"Does {schedule[1]} work{schedule[2] or ' for you'}?"
+    else:
+        change = re.fullmatch(r"(?:make it|change it to) (.+?)(?: instead)?[.!?]*", request, re.I)
+        old = re.fullmatch(r"Does .+? work( for .+)?\?", previous, re.I)
+        if not change or not old:
+            return None
+        result = f"Does {change[1]} work{old[1] or ''}?"
+    return result if valid(result) else None
+
+
 def attach(xml, origin, job, question):
     relay = xml.connect().conversation_relay(
         url=origin.replace("https://", "wss://", 1) + "/twilio/question",

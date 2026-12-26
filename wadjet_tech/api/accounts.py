@@ -247,12 +247,20 @@ def interpret(request, data, *, chat=False):
         if data.get("revise") is True and history:
             drafting = True
             instructions += " Apply the requested edit to the previous assistant draft."
-        if ask_question or (drafting and data.get("question") is True):
-            instructions += (
-                " Produce ONLY one natural yes/no question to read to the listener, "
-                "ending with a question mark, preferably under 65 characters. Preserve "
-                "the time and topic. Do not offer to draft, add a label or ask for details."
+        question_mode = ask_question or (drafting and data.get("question") is True)
+        if question_mode:
+            instructions = (
+                "Rewrite the supplied text for a listener. Output ONLY one natural yes/no "
+                "question in English ending with a question mark, ideally under 65 characters. "
+                "Preserve the requested time and topic. For an edit, revise the previous "
+                "question. No introductions, promises, offers, labels or tool actions. "
+                "Do not request personal, medical or secret information."
             )
+            if ask_question:
+                text = text[re.search(r"\bask\b", text, re.I).start():]
+                history = []
+            else:
+                history = history[-2:]
         elif drafting:
             instructions += (
                 " The user wants a draft. Respond with ONLY the exact sentence to be read aloud,"
@@ -271,6 +279,11 @@ def interpret(request, data, *, chat=False):
                 "offer buttons. Do not invent account facts, numbers, or completed actions."
             )
         messages = [{"role": "system", "content": instructions}]
+        if question_mode:
+            messages.extend([
+                {"role": "user", "content": "Ask if Tuesday morning works"},
+                {"role": "assistant", "content": "Does Tuesday morning work for you?"},
+            ])
         for i, turn in enumerate(history):
             messages.append({"role": "assistant" if i % 2 else "user", "content": turn})
         messages.append({"role": "user", "content": text})
@@ -294,6 +307,14 @@ def interpret(request, data, *, chat=False):
             raise ValueError()
         if chat:
             answer = answer.rsplit("</think>", 1)[-1].strip()
+            if question_mode:
+                draft = question.draft(answer, text, history[-1] if history else "")
+                if draft:
+                    return response({"reply": draft, "suggestion": "draft"})
+                return response({
+                    "reply": "Please enter the exact yes/no question for the listener.",
+                    "suggestion": "question",
+                })
             if not answer or answer.startswith("<think>"):
                 raise ValueError
             match = re.match(

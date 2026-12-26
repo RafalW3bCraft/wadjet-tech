@@ -1715,6 +1715,7 @@
       questionRecipient = question ? number : null;
     }
     const options = new Map([
+      ["question", ["Write a question", () => call("", true, number, false, true)]],
       ["draft", question
         ? ["Review as AI question", () => call(answer, true, number, false, true, true)]
         : ["Review as voice message", () => call(answer, true)]],
