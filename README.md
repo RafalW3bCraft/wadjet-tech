@@ -80,6 +80,17 @@ on one worker. The rehearsal has no recording, booking or staff delivery.
 It hides the public dial link. Disable the flag to restore ConversationRelay
 on an eligible account. This exercise cannot qualify as the hackathon call.
 
+For one supervised outbound rehearsal, the operator can separately authorize
+a single Twilio-verified Indian mobile by setting `WADJET_REHEARSAL_TARGET_HASH`
+to its lowercase SHA-256 digest in E.164 format. Keep this value private.
+With trial practice and outbound calling enabled, use **Admin → Check Twilio
+setup → Review trial rehearsal**. Confirm permission before dialing.
+This operator test has its own 90-second allowance and never changes the
+member's plan or call credits. The server checks the active trial, recipient,
+opt-outs, quotas and webhook again at dispatch. Provider restrictions still
+apply. A rejected or uncertain request consumes the attempt. Clear the
+setting after testing. No call starts on deployment.
+
 Configuration alone does not prove a working call. Confirm the AI/ML terms, verify
 a real conversation from a separate phone and check the closing time before
 submission. Open the practice page first to wake a sleeping web service.

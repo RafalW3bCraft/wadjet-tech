@@ -1133,3 +1133,47 @@ def test_question_rewrites_model_promises_without_placing_calls(users, monkeypat
     manual = send(c, "chat", consent=True, text="Ask if they want to come")
     assert manual["suggestion"] == "question" and "Sure" not in manual["reply"]
     assert send(c, "me")["calls"] == []
+
+
+@pytest.mark.parametrize("reject", [False, True])
+def test_rehearsal_owner_one_shot(users, monkeypatch, reject):
+    owner, member = users
+    target = "+919000000000"
+    data = dict(consent=True, conversation_consent=True, ending=target[-4:])
+    action = "trial-rehearsal"
+    monkeypatch.setenv("WADJET_TRIAL_GATHER", "1")
+    monkeypatch.setenv("WADJET_REHEARSAL_TARGET_HASH", accounts.digest(target))
+    summary = dict(plan="Trial", lookup=True, demo=True, webhook="matched", voice=True, model=True)
+    verified = set()
+    monkeypatch.setattr(accounts.voice_checks, "inspect_voice", lambda: (summary.copy(), verified))
+    send(member, action, 403, **data)
+    send(owner, action, 403, consent=True)
+    send(owner, action, 409, **data)
+    verified.add(target)
+    assert send(owner, "voice-check")["practice_ending"] == target[-4:]
+    send(owner, action, 409, **(data | {"ending": "1234"}))
+    summary["plan"] = "Full"
+    send(owner, action, 409, **data)
+    summary["plan"] = "Trial"
+    with accounts.connection() as db:
+        db.execute("UPDATE mc_users SET credits=0 WHERE admin")
+    placed = []
+
+    def post(url, data, **kw):
+        placed.append(data)
+        assert data["To"] == target and data["TimeLimit"] == 90
+        assert data["Url"] == ORIGIN + "/twilio/voice" and data["Method"] == "POST"
+        assert "Twiml" not in data and "Record" not in data
+        if reject:
+            return httpx.Response(400, json={"code": 21215}, request=httpx.Request("POST", url))
+        return result(url, sid="CA123", status="queued")
+
+    monkeypatch.setattr(accounts.httpx, "post", post)
+    response = send(owner, action, **data)
+    if reject:
+        assert response["provider_code"] == 21215
+    assert response["status"] == ("rejected" if reject else "queued")
+    assert send(owner, action, **data)["status"] == response["status"]
+    me = send(owner, "me")
+    assert me["credits"] == 0 and me["plan"] == "free" and me["seconds"] == 10
+    assert len(placed) == 1 and me["calls"][0]["purpose"] == "rehearsal"

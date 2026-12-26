@@ -28,7 +28,7 @@ from starlette.concurrency import run_in_threadpool
 from twilio.twiml.voice_response import VoiceResponse
 
 from wadjet_tech.api import alerts, media, routing, voice_checks
-from wadjet_tech.voice import question
+from wadjet_tech.voice import question, rehearsal
 from wadjet_tech.voice.agent import DEFAULT_NVIDIA_MODEL, NVIDIA_NIM_URL
 from wadjet_tech.voice.config import configured, credential
 
@@ -409,6 +409,32 @@ def state(db, u):
     }
 
 
+def rehearsal_target(verified):
+    """Match one operator-authorized verified mobile without exposing caller IDs."""
+    expected = os.getenv("WADJET_REHEARSAL_TARGET_HASH", "")
+    if not re.fullmatch("[0-9a-f]{64}", expected):
+        return None
+    return next(
+        (n for n in verified if re.fullmatch(r"\+91[6-9]\d{9}", n)
+         and secrets.compare_digest(digest(n), expected)),
+        None,
+    )
+
+
+def rehearsal_number():
+    if not rehearsal.enabled() or not platform_ready():
+        fail(409, "Trial speech practice is disabled.")
+    summary, verified = voice_checks.inspect_voice()
+    target = rehearsal_target(verified)
+    if not (
+        target and summary["lookup"] and summary["plan"] == "Trial"
+        and summary["voice"] and summary["model"] and summary["demo"]
+        and summary["webhook"] == "matched"
+    ):
+        fail(409, "Check the trial account, verified destination, voice model and webhook.")
+    return target
+
+
 def admin(db, u, action, data):
     if not u["admin"]:
         fail(403, "Administrator access required.")
@@ -422,6 +448,9 @@ def admin(db, u, action, data):
             if item["phone"] in verified
         }
         summary["matches"] = list(linked.values())
+        target = rehearsal_target(verified)
+        if target and rehearsal.enabled() and platform_ready() and not u["disabled"]:
+            summary["practice_ending"] = target[-4:]
         summary["unlinked"] = sorted(
             number[-4:] for number in verified - linked.keys() if PHONE.fullmatch(number)
         )
@@ -780,7 +809,8 @@ def provider_request(u, record, creating):
             data={
                 "To": u["phone"],
                 "From": credential("TWILIO_PHONE_NUMBER"),
-                "Twiml": str(xml),
+                **({"Url": origin + "/twilio/voice", "Method": "POST"}
+                   if record["purpose"] == "rehearsal" else {"Twiml": str(xml)}),
                 "TimeLimit": record["seconds"],
                 "Timeout": 20,
                 **callbacks,
@@ -892,13 +922,17 @@ def voice_metrics(payload):
 
 
 def call(request, action, data):
-    trial = action == "trial-test"
-    creating = action in ("call", "trial-test")
+    exercise = action == "trial-rehearsal"
+    trial = action == "trial-test" or exercise
+    creating = action == "call" or trial
     ident = (
         digest("wadjet-trial:" + os.getenv("WADJET_TRIAL_TARGET_HASH", ""))[:32]
         if trial
         else data.get("id")
     )
+    if exercise:
+        # One operator rehearsal per destination, including rejected and uncertain requests.
+        ident = digest("practice:" + os.getenv("WADJET_REHEARSAL_TARGET_HASH", ""))[:32]
     if not isinstance(ident, str) or not re.fullmatch("[a-f0-9]{32}", ident):
         fail(400, "Missing call reference.")
     destination = data.get("destination") if action == "call" else None
@@ -919,13 +953,24 @@ def call(request, action, data):
         record = db.execute(
             "SELECT * FROM mc_calls WHERE id=%s AND uid=%s", (ident, u["id"])
         ).fetchone()
+        if exercise and (not u["admin"] or u["disabled"] or data.get("consent") is not True
+                         or data.get("conversation_consent") is not True):
+            fail(403, "Owner access and permission for an AI rehearsal required.")
         if creating and record:
             return {k: record[k] for k in ("status", "provider", "fallback_from")}
         if creating:
             if trial:
                 if not u["admin"] or u["disabled"]:
                     fail(403, "Owner access required.")
-                verify_trial(u, data)
+                if exercise:
+                    throttle()
+                    target = rehearsal_number()
+                    if data.get("ending") != target[-4:]:
+                        fail(409, "Recheck the verified rehearsal number.")
+                    check_destination(u, target)
+                    u["phone"] = target
+                else:
+                    verify_trial(u, data)
             provider = "twilio" if trial else data.get("provider")
             if provider not in ("twilio", "calle") or data.get("consent") is not True:
                 fail(400, "Confirm the call and billing source.")
@@ -939,7 +984,7 @@ def call(request, action, data):
                     fail(400, "Review one yes/no question and confirm AI call permission.")
                 if provider == "twilio" and not relay_enabled(u):
                     fail(403, "Interactive Twilio calls require an enabled relay and 60 seconds.")
-            tag = None
+            tag = reserve_destination(db, target) if exercise else None
             if (
                 not trial
                 and destination is None
@@ -978,7 +1023,10 @@ def call(request, action, data):
                 (u["id"],),
             ).fetchone():
                 fail(429, "Wait a minute before starting another call.")
-            if provider == "twilio":
+            if exercise:
+                # A dedicated one-call operator grant, separate from member balances.
+                purpose, seconds = "rehearsal", 90
+            elif provider == "twilio":
                 if not platform_ready():
                     fail(503, "Platform calling is disabled.")
                 if u["credits"] <= 0:
@@ -989,13 +1037,14 @@ def call(request, action, data):
                 )
             else:
                 own_key(u)
-            purpose = "test" if trial else "message" if message else "reminder"
-            seconds = u["seconds"] if provider == "twilio" else None
+            if not exercise:
+                purpose = "test" if trial else "message" if message else "reminder"
+                seconds = u["seconds"] if provider == "twilio" else None
             if interactive:
                 purpose = "question"
                 if seconds is not None:
                     seconds = min(seconds, 90)
-            elif trial:
+            elif action == "trial-test":
                 seconds = min(u["seconds"], 10)
             record = db.execute(
                 "INSERT INTO mc_calls(id,uid,provider,purpose,seconds,recipient_call,"
@@ -1007,9 +1056,9 @@ def call(request, action, data):
                     provider,
                     purpose,
                     seconds,
-                    destination is not None,
+                    destination is not None or exercise,
                     tag,
-                    destination[-4:] if destination else None,
+                    target[-4:] if exercise else destination[-4:] if destination else None,
                 ),
             ).fetchone()
             if record is None:
@@ -1043,6 +1092,8 @@ def call(request, action, data):
         rejected = creating and r.status_code in (400, 401, 402, 403, 404, 422, 429)
         if rejected and record["provider"] == "twilio":
             # Do not disclose the raw error body, which can contain phone numbers.
+            if exercise and type(r.json().get("code")) is int:
+                details["provider_code"] = r.json()["code"]
             if r.json().get("code") == 21219:
                 trial_rejection = True
                 details["reason"] = (
@@ -1105,7 +1156,7 @@ def call(request, action, data):
         status = "rejected" if rejected else "unknown"
         ref = None
     with connection() as db:
-        if rejected and record["provider"] == "twilio":
+        if rejected and record["provider"] == "twilio" and not exercise:
             refund(db, u)
         saved = db.execute(
             "UPDATE mc_calls SET status=CASE WHEN status='acknowledged' OR "
@@ -1150,7 +1201,7 @@ def run(request, action, data):
         with connection() as db:
             uid = member(db, request, False)["id"]
         return response(media.process(action, data, uid))
-    if action in ("call", "refresh", "trial-test"):
+    if action in ("call", "refresh", "trial-test", "trial-rehearsal"):
         return response(call(request, action, data))
     with connection() as db:
         token = digest(request.cookies.get(COOKIE, ""))

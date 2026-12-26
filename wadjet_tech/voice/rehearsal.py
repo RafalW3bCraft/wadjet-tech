@@ -1,6 +1,7 @@
 """Private, turn-based trial exercise. No real appointments, recordings or calls placed."""
 
 import asyncio
+import logging
 import os
 import time
 from dataclasses import dataclass
@@ -82,6 +83,9 @@ async def advance(sid: str, turn: int, speech: str, origin: str) -> VoiceRespons
     speech = speech.strip()
     if session.expires <= time.monotonic() or not speech or is_withdrawal(speech):
         return close()
+    logging.getLogger("uvicorn.error").info(
+        "Wadjet practice reply turn=%d stage=%s", turn, session.stage
+    )
     session.turn += 1
     if session.stage == "consent":
         answer = " ".join(speech.lower().strip(" .,!?").replace(",", " ").split())
@@ -95,6 +99,7 @@ async def advance(sid: str, turn: int, speech: str, origin: str) -> VoiceRespons
             intent = await classify(client, session.stage, session.prompt, speech)
     except (TimeoutError, httpx.HTTPError, ValueError, TypeError, IndexError, KeyError):
         return close("I couldn't process your reply. " + END)
+    logging.getLogger("uvicorn.error").info("Wadjet practice classified turn=%d", turn)
     if intent == "stop":
         return close()
     if intent == "concern":

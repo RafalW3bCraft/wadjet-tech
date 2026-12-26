@@ -79,12 +79,12 @@
         signal: AbortSignal.timeout(
           ["login", "register", "me"].includes(action)
             ? 75000
-            : ["call", "audio", "image"].includes(action) ? 52000 : 24000,
+            : ["call", "trial-rehearsal", "audio", "image"].includes(action) ? 52000 : 24000,
         ),
       });
     } catch {
       throw Error(
-        action === "call"
+        ["call", "trial-rehearsal"].includes(action)
           ? "Connection lost. Check Activity before calling again."
           : "Connection unavailable. Please try again.",
       );
@@ -944,6 +944,36 @@
           (check.unlinked.map((end) => "••••" + end).join(", ") || "none"))] : []),
         info("Twilio verification and Wadjet saved phone approval are separate. Get permission before calling."),
       );
+      if (check.practice_ending && check.plan === "Trial" && check.voice &&
+          check.webhook === "matched" && check.model && check.demo) {
+        const ending = check.practice_ending;
+        results.append(btn("Review trial rehearsal", () => {
+          const consent = field("The verified recipient agreed to this automated AI call.", "checkbox", false);
+          const outcome = node("p");
+          outcome.setAttribute("role", "status");
+          const start = btn("Call verified phone ending " + ending, async () => {
+            if (!consent.i.checked) throw Error("Confirm permission first.");
+            start.disabled = true;
+            outcome.textContent = "Checking Twilio and reserving one call…";
+            try {
+              const result = await api("trial-rehearsal", {
+                consent: true, conversation_consent: true, ending,
+              });
+              outcome.textContent = "Trial rehearsal · " + result.status +
+                (result.provider_code ? " · Twilio code " + result.provider_code : "") +
+                ". Check Activity for updates.";
+            } catch (e) {
+              outcome.textContent = e.message;
+            }
+          });
+          open("Trial speech rehearsal",
+            info("Twilio will call the verified Indian mobile ending " + ending +
+              " once for up to 90 seconds. This uses a dedicated trial test allowance. " +
+              "No automatic retry, provider recording, premium upgrade or real booking."),
+            info("Mira asks before sending replies to NVIDIA. Use fictional details only."),
+            consent.l, start, outcome);
+        }));
+      }
     });
     const list = node("div");
     for (const u of users) {
