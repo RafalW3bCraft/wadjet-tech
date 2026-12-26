@@ -628,3 +628,64 @@ def test_correction_then_withdrawal_never_saves_time(client, monkeypatch):
     assert (
         client.get("/appointments/" + sid).json()["workflow_action"] == "document_consent_decline"
     )
+
+
+@pytest.mark.parametrize(
+    "answers,expected,heard",
+    [
+        (["Maybe"], "Practice ended", []),
+        (["No"], "Practice ended", []),
+        (["Yes", "stop"], "Practice ended", []),
+        (["Yes", ""], "Practice ended", []),
+        (["Yes", "symptom"], "clinician", ["symptom"]),
+        (["Yes", "fail"], "couldn't process", ["fail"]),
+        (["Yes", "move", "ok", "done"], "Wednesday", ["move", "ok", "done"]),
+        (
+            ["Yes!", "move", "ok", "go back", "fine", "done"],
+            "Monday",
+            ["move", "ok", "fine", "done"],
+        ),
+        (["Yes"] + ["?"] * 6, "Practice ended", ["?"] * 6),
+    ],
+)
+def test_private_gather(client, monkeypatch, answers, expected, heard):
+    monkeypatch.setenv("WADJET_TRIAL_GATHER", "1")
+    sid = "CA" + uuid4().hex
+    seen = []
+
+    async def post(_client, url, **kwargs):
+        text = json.loads(kwargs["json"]["messages"][-1]["content"])["answer"]
+        seen.append(text)
+        if text == "fail":
+            raise httpx.ReadTimeout("model")
+        label = {
+            "move": "reschedule",
+            "ok": "take_slot",
+            "fine": "confirm",
+            "done": "no_changes",
+            "symptom": "concern",
+            "?": "unclear",
+        }[text]
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={"choices": [{"message": {"content": label}}]},
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    xml = ElementTree.fromstring(callback(client, "/twilio/voice", {"CallSid": sid}).content)
+    assert xml.find("Connect") is None
+    assert "NVIDIA" in xml.findtext("Gather/Say")
+    for i, answer in enumerate(answers, 1):
+        path = f"/twilio/rehearse/{i}"
+        assert xml.find("Gather").attrib["action"] == ORIGIN + path
+        assert xml.find("Gather").attrib["input"] == "speech"
+        fields = {"CallSid": sid, "SpeechResult": answer}
+        assert client.post(path, data=fields).status_code == 403
+        xml = ElementTree.fromstring(callback(client, path, fields).content)
+        duplicate = ElementTree.fromstring(callback(client, path, fields).content)
+        assert duplicate.find("Gather") is None
+    assert expected in xml.findtext("Say")
+    assert xml.find("Hangup") is not None
+    assert seen == heard
+    assert sid not in store.appointments

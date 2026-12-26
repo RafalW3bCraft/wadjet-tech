@@ -9,6 +9,7 @@ import time
 import httpx
 from fastapi import HTTPException
 
+from wadjet_tech.voice import rehearsal
 from wadjet_tech.voice.config import configured, credential
 
 
@@ -94,7 +95,7 @@ def public_line():
             status = "unavailable"
             try:
                 check, _ = inspect_voice(include_callers=False)
-                if check["plan"] == "Trial":
+                if check["plan"] == "Trial" and check["webhook"] == "matched" and check["voice"]:
                     status = "trial"
                 elif (
                     check["plan"] == "Full"
@@ -114,6 +115,8 @@ def public_line():
             except HTTPException:
                 logging.getLogger("uvicorn.error").warning("Wadjet phone check unavailable")
             _cached_line = (time.monotonic() + 120, sender, status)
+    if rehearsal.enabled() and status in {"configured", "trial"}:
+        return {"status": "rehearsal"}
     if status == "configured":
         return {"status": status, "number": sender}
     return {"status": status}

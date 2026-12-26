@@ -17,7 +17,7 @@ from twilio.twiml.voice_response import Connect, VoiceResponse
 from wadjet_tech.api import store
 from wadjet_tech.engine.coordinator import CoordinationEngine
 from wadjet_tech.engine.handoff import HandoffGenerator
-from wadjet_tech.voice import question
+from wadjet_tech.voice import question, rehearsal
 from wadjet_tech.voice.agent import GREETING, RelayCall, demo_appointment
 from wadjet_tech.voice.config import configured, credential
 
@@ -163,7 +163,9 @@ async def acknowledge(request: Request):
 
 @router.post("/voice")
 async def answer(request: Request):
-    await signed_call_sid(request)
+    sid = await signed_call_sid(request)
+    if rehearsal.enabled() and configured(os.getenv("NVIDIA_API_KEY")):
+        return Response(str(rehearsal.start(sid, origin())), media_type="application/xml")
     response = VoiceResponse()
     if configured(os.getenv("NVIDIA_API_KEY")):
         connect = Connect(action=origin() + "/twilio/complete", method="POST")
@@ -178,6 +180,15 @@ async def answer(request: Request):
     else:
         response.say("The Wadjet Tech demo is temporarily unavailable.")
         response.hangup()
+    return Response(str(response), media_type="application/xml")
+
+
+@router.post("/rehearse/{turn}")
+async def rehearse(turn: int, request: Request):
+    sid = await signed_call_sid(request)
+    answers = request.state.twilio_form.getlist("SpeechResult")
+    speech = answers[0] if len(answers) == 1 else ""
+    response = await rehearsal.advance(sid, turn, speech, origin())
     return Response(str(response), media_type="application/xml")
 
 

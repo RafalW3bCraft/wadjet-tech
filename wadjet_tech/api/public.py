@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from wadjet_tech.api import accounts, alerts, voice_checks
 from wadjet_tech.api.routers import twilio_voice
+from wadjet_tech.voice import rehearsal
 from wadjet_tech.voice.agent import classify, demo_appointment
 from wadjet_tech.voice.config import configured
 
@@ -50,7 +51,8 @@ async def welcome(request: Request) -> HTMLResponse:
     number = os.getenv("WADJET_DEMO_NUMBER", "").strip()
     contact = '<p id="offline">Phone demo currently offline. Try browser voice or chat.</p>'
     if (
-        re.fullmatch(r"\+[1-9][0-9]{6,14}", number)
+        not rehearsal.enabled()
+        and re.fullmatch(r"\+[1-9][0-9]{6,14}", number)
         and configured(os.getenv("TWILIO_AUTH_TOKEN"))
         and configured(os.getenv("NVIDIA_API_KEY"))
     ):

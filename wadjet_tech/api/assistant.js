@@ -401,8 +401,10 @@
         const dial = el("a", "primary", "Dial " + number);
         dial.href = "tel:" + number;
         node.replaceChildren(dial);
+      } else if (status === "rehearsal") {
+        node.textContent = "The phone line is set to private speech practice for verified testers. Public ConversationRelay calls are offline. Try voice or chat here.";
       } else if (status === "trial") {
-        node.textContent = "This line is on a Twilio trial. Two-way phone calls need ConversationRelay. You can still rehearse here with voice or chat.";
+        node.textContent = "This line is on a Twilio trial. Public ConversationRelay calls are unavailable. You can still rehearse here with voice or chat.";
       } else throw new Error();
     } catch {
       node.textContent = "We couldn't confirm the phone line. Reopen this panel to check again, or try browser voice.";

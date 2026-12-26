@@ -169,3 +169,14 @@ def test_line_qualification(browser, monkeypatch, plan, hook, voice, status):
     assert browser.get("/demo/phone").json() == {"status": "unavailable"}
     monkeypatch.delenv("WADJET_PUBLIC_PAGE")
     assert browser.get("/demo/phone").status_code == 404
+
+
+def test_rehearsal_hides_number_even_if_full(browser, monkeypatch):
+    from wadjet_tech.api import voice_checks
+
+    monkeypatch.setenv("WADJET_TRIAL_GATHER", "1")
+    assert "tel:" not in browser.get("/practice").text
+    monkeypatch.setenv("TWILIO_PHONE_NUMBER", "+15550100001")
+    monkeypatch.setenv("WADJET_DEMO_NUMBER", "auto:0001")
+    monkeypatch.setattr(voice_checks, "_cached_line", (float("inf"), "+15550100001", "configured"))
+    assert browser.get("/demo/phone").json() == {"status": "rehearsal"}

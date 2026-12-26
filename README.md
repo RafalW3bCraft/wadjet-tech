@@ -70,6 +70,16 @@ minutes per worker. No caller IDs are fetched for this check. Recheck the suffix
 after an upgrade or number change. Set the variable to `false` to disable the link.
 An explicit E.164 demo number remains supported for a manually tested installation.
 
+For a private exercise on a Twilio trial, set `WADJET_TRIAL_GATHER=1` and
+keep the signed POST webhook. Call from a Twilio-verified phone, subject to
+[trial restrictions](https://www.twilio.com/docs/usage/trials/try-out-voice).
+Say yes, request a change, accept Wednesday, say "go back", confirm Monday
+and say "no changes". The signed Gather callbacks allow seven turns, wait at
+most 3.4 seconds for classification and keep only temporary question state
+on one worker. The rehearsal has no recording, booking or staff delivery.
+It hides the public dial link. Disable the flag to restore ConversationRelay
+on an eligible account. This exercise cannot qualify as the hackathon call.
+
 Configuration alone does not prove a working call. Confirm the AI/ML terms, verify
 a real conversation from a separate phone and check the closing time before
 submission. Open the practice page first to wake a sleeping web service.
